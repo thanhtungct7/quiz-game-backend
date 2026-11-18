@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +51,9 @@ DEFAULT_OUT = (
 ME = "6b1f9d1c-2f5a-4a7e-9b0e-1d0c6f2a3b41"
 THEM = "3d0b412d-180b-4cb1-ab3b-8cca58fa3867"
 JOINED_AT = datetime(2026, 1, 14, 9, 30, tzinfo=UTC)
+# Yesterday, as far as the fixture is concerned: a streak still alive with
+# today's lesson still owed.
+LAST_ACTIVE_DATE = date(2026, 3, 8)
 
 
 def _pvp() -> PvpStatsRead:
@@ -242,6 +245,10 @@ def self_card() -> SelfProfileRead:
         exp_to_next_level=1_700,
         next_cefr=CefrBand.B2,
         next_cefr_at_level=51,
+        # A live streak that today has not been fed yet -- the state the widget
+        # has to tell apart from "done for today", and the reason the column is
+        # published at all.
+        last_active_date=LAST_ACTIVE_DATE,
     )
 
 
@@ -293,6 +300,7 @@ def new_account_card() -> SelfProfileRead:
         exp_to_next_level=100,
         next_cefr=CefrBand.A2,
         next_cefr_at_level=11,
+        last_active_date=None,
     )
 
 

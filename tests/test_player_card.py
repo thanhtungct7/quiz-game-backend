@@ -5,6 +5,8 @@ going back to the database, which is what lets a twenty-row history page cost
 one profile query instead of twenty.
 """
 
+from datetime import UTC, datetime, timedelta
+
 from app.models.game.user_game_profile import UserGameProfile
 from app.services.game.leveling import exp_for_level
 from app.services.game.player_card import (
@@ -13,16 +15,25 @@ from app.services.game.player_card import (
     standing_of,
 )
 from app.services.game.season import RankTier
+from app.services.game.streak import today_in_streak_tz
+
+TODAY = today_in_streak_tz(datetime.now(UTC))
 
 
 def _profile(*, total_exp: int = 0, level: int = 1, class_code: str | None = None,
-             day_streak: int = 0) -> UserGameProfile:
+             day_streak: int = 0, days_since_active: int = 0) -> UserGameProfile:
+    """`days_since_active` is how stale the streak is: 0 is studied today, 1 is
+    last night and still alive, more than that is a streak that has lapsed and
+    nobody has rewritten the column yet. A zero streak has no day at all."""
     return UserGameProfile(
         user_id="user-1",
         total_exp=total_exp,
         level=level,
         class_code=class_code,
         day_streak=day_streak,
+        last_active_date=(
+            TODAY - timedelta(days=days_since_active) if day_streak else None
+        ),
     )
 
 
@@ -65,6 +76,23 @@ def test_the_tier_is_derived_from_the_rating() -> None:
 
     assert gold.tier is RankTier.GOLD
     assert bronze.tier is RankTier.BRONZE
+
+
+def test_a_lapsed_streak_is_not_drawn_on_a_card() -> None:
+    """The column still says 12 -- nothing rewrites it until the next lesson --
+    but the learner last studied a week ago, so there is no streak to show.
+    Drawing the stored number is how a dead streak ends up on a lobby card."""
+    standing = standing_of(_profile(day_streak=12, days_since_active=7), 1000)
+
+    assert standing.day_streak == 0
+
+
+def test_a_streak_kept_up_last_night_is_still_drawn() -> None:
+    """The other half of the rule: the day is not over, and the learner has
+    until midnight. Writing this off would be worse than showing a stale one."""
+    standing = standing_of(_profile(day_streak=12, days_since_active=1), 1000)
+
+    assert standing.day_streak == 12
 
 
 def test_a_card_carries_the_class_and_streak_a_profile_holds() -> None:

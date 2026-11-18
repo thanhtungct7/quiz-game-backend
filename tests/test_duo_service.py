@@ -19,6 +19,7 @@ from app.services.duo.state import LiveMatch, MatchSettings, PlayerConn
 from app.services.game.leveling import exp_for_level
 from app.services.game.player_card import PlayerStanding
 from app.services.game.season import RankTier
+from app.services.game.streak import today_in_streak_tz
 
 ONE = "player-one"
 TWO = "player-two"
@@ -193,6 +194,7 @@ async def test_a_history_opponent_is_a_full_player_card() -> None:
                 level=9,
                 class_code="MAGE",
                 day_streak=5,
+                last_active_date=today_in_streak_tz(datetime.now(UTC)),
             )
         },
     )

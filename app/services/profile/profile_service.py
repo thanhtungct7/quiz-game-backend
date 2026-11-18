@@ -6,9 +6,10 @@ reuses that module's rules rather than restating them, so a player's level and
 tier read the same on a profile card as they do on a match summary.
 
 Everything derivable is derived: level from `total_exp`, tier from `rating`,
-CEFR band from level, energy from the pair of columns that describe it. A
-stored value is never trusted over the thing it was computed from, because a
-profile screen is exactly where a stale cache would be noticed.
+CEFR band from level, energy from the pair of columns that describe it, the day
+streak from the day it was last touched. A stored value is never trusted over
+the thing it was computed from, because a profile screen is exactly where a
+stale cache would be noticed.
 """
 
 from datetime import UTC, datetime
@@ -48,6 +49,7 @@ from app.services.game.cefr import (
 from app.services.game.combat_stats import Build, ClassPart, class_part, resolve
 from app.services.game.energy import MAX_ENERGY, current_energy, next_regen_at
 from app.services.game.leveling import effective_level, exp_for_level, exp_to_next_level
+from app.services.game.player_card import live_day_streak
 from app.services.game.season import tier_for_rating
 
 # How many badges the overview tab has room for. The most recent ones, because
@@ -104,6 +106,7 @@ class ProfileService:
             exp_to_next_level=exp_to_next_level(total_exp),
             next_cefr=upcoming[0] if upcoming is not None else None,
             next_cefr_at_level=upcoming[1] if upcoming is not None else None,
+            last_active_date=profile.last_active_date if profile is not None else None,
         )
 
     async def get_public(self, user_id: str) -> PublicProfileRead:
@@ -226,7 +229,7 @@ class ProfileService:
             if class_row is not None and class_row.is_active:
                 base = class_part(class_row)
 
-        return resolve(base=base, day_streak=profile.day_streak)
+        return resolve(base=base, day_streak=live_day_streak(profile))
 
 
 def _achievement_read(row: Achievement, unlocked: UserAchievement) -> AchievementRead:
@@ -334,7 +337,7 @@ def _public_read(
         toeic_estimate=toeic_estimate_for_level(level),
         class_code=profile.class_code if profile is not None else None,
         skin_code=profile.skin_code if profile is not None else None,
-        day_streak=profile.day_streak if profile is not None else 0,
+        day_streak=live_day_streak(profile),
         best_day_streak=profile.best_day_streak if profile is not None else 0,
         pvp=_pvp_read(rating),
         learning=_learning_read(totals),

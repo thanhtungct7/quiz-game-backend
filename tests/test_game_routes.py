@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -26,6 +26,7 @@ from app.services.game.cefr import LEVEL_CAPS
 from app.services.game.energy import MAX_ENERGY
 from app.services.game.game_service import CLASS_CHANGE_GOLD, GameService
 from app.services.game.leveling import exp_for_level
+from app.services.game.streak import today_in_streak_tz
 
 ULTIMATE_UNIT_ID = "unit-1"
 
@@ -331,6 +332,7 @@ def _profile(
     class_code: str | None = None,
     energy: int = MAX_ENERGY,
     day_streak: int = 0,
+    days_since_active: int = 0,
     benchmark_cleared_level: int = 0,
     skin_code: str | None = None,
 ) -> UserGameProfile:
@@ -347,7 +349,13 @@ def _profile(
         energy_updated_at=datetime.now(UTC),
         day_streak=day_streak,
         best_day_streak=day_streak,
-        last_active_date=None,
+        # A streak is read against the day it was last touched, so one without
+        # a day is dead on arrival: see `player_card.live_day_streak`.
+        last_active_date=(
+            today_in_streak_tz(datetime.now(UTC)) - timedelta(days=days_since_active)
+            if day_streak
+            else None
+        ),
         benchmark_cleared_level=benchmark_cleared_level,
         skin_code=skin_code,
     )
@@ -835,6 +843,18 @@ async def test_the_profile_reports_the_streak() -> None:
     body = (await harness.request("GET", "/profile")).json()
 
     assert body["day_streak"] == 12
+    assert body["best_day_streak"] == 12
+
+
+async def test_the_profile_does_not_report_a_streak_nobody_kept_up() -> None:
+    """The learn header reads this endpoint. A streak whose last day is older
+    than yesterday is over -- the column is simply waiting to be rewritten by
+    the next lesson -- so it reads as zero, while the record it set stands."""
+    harness = Harness(profile=_profile(day_streak=12, days_since_active=5))
+
+    body = (await harness.request("GET", "/profile")).json()
+
+    assert body["day_streak"] == 0
     assert body["best_day_streak"] == 12
 
 

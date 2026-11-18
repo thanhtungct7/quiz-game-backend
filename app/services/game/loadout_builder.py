@@ -7,6 +7,7 @@ from app.repository.game.user_skill_repository import UserSkillRepository
 from app.services.game.combat_stats import ClassPart, class_part, resolve
 from app.services.game.leveling import effective_level
 from app.services.game.loadout import EquippedSkill, PlayerLoadout
+from app.services.game.player_card import live_day_streak
 from app.services.game.starters import ensure_starters
 
 
@@ -88,7 +89,10 @@ class LoadoutBuilder:
         # than repeating it is what makes the numbers on a player's card the
         # numbers they actually fight on -- everywhere except the Arena, which
         # deliberately resolves on no class and no streak at all.
-        day_streak = profile.day_streak if profile is not None else 0
+        # The live streak, not the stored one: a buff is a reward for
+        # studying, and a player who stopped a month ago must not carry a
+        # 30-day head start into a fight. `player_card.live_day_streak`.
+        day_streak = live_day_streak(profile)
         build = (
             resolve(base=None, day_streak=0)
             if pvp

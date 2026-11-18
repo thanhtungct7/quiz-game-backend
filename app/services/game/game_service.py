@@ -60,6 +60,7 @@ from app.services.game.leveling import (
     pending_benchmark_level,
 )
 from app.services.game.loot import RewardBonus, total_bonus
+from app.services.game.player_card import live_day_streak
 from app.services.game.season import TIER_FLOORS, tier_floor, tier_for_rating
 from app.services.game.season_service import ensure_active_season, opening_rating
 from app.services.game.starters import ensure_starters
@@ -131,7 +132,10 @@ class GameService:
             class_name=class_row.name if class_row is not None else None,
             skin_code=profile.skin_code,
             energy=self._energy_read(profile),
-            day_streak=profile.day_streak,
+            # Not the column: a streak nobody has kept up is zero on every
+            # screen at once. See `player_card.live_day_streak`. The best is
+            # a record and never decays.
+            day_streak=live_day_streak(profile),
             best_day_streak=profile.best_day_streak,
             pending_benchmark_level=pending_cap,
         )

@@ -11,7 +11,7 @@ field added to Self can never leak into Public, while the reverse would leak
 by default. `DuoMatchDetail` extends `DuoMatchSummary` for the same reason.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, EmailStr, Field
 
@@ -193,3 +193,10 @@ class SelfProfileRead(PublicProfileRead):
     # None once the top band is reached.
     next_cefr: CefrBand | None
     next_cefr_at_level: int | None
+
+    # The day this learner last studied, in UTC+7 (`streak.STREAK_TZ`), or null
+    # if they never have. Published so a client can tell "studied today" from
+    # "streak still alive but today is not done yet" -- `day_streak` alone
+    # cannot, because it reads the same on both days. Only on the private half:
+    # it is the one field here that says when someone was last at their phone.
+    last_active_date: date | None = None

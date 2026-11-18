@@ -3,15 +3,21 @@
 `PlayerStanding` is the half of the card that is not identity, kept as its own
 value so the engine can carry it around a live match without dragging a
 `User` or an ORM session along.
+
+Assembled from rows already in hand -- nothing here goes back to the database.
+The one thing it does reach for is the clock, in `live_day_streak`, because a
+streak cannot be read without knowing what day it is.
 """
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from app.models.duo.duo_rating import DEFAULT_RATING
 from app.models.game.user_game_profile import UserGameProfile
 from app.schemas.game.player_card import PlayerCardRead
 from app.services.game.leveling import effective_level
 from app.services.game.season import tier_for_rating
+from app.services.game.streak import streak_as_of, today_in_streak_tz
 
 DEFAULT_LEVEL = 1
 
@@ -32,6 +38,26 @@ class PlayerStanding:
     day_streak: int = 0
 
 
+def live_day_streak(profile: UserGameProfile | None) -> int:
+    """The streak as it stands right now, rather than as the column was left.
+
+    The one reader of `day_streak` the rest of the app is meant to go through:
+    `game_service`, the profile card, the duo lobby and `LoadoutBuilder` all
+    read the same column, and a streak shown on the learn header but gone from
+    the profile card would be read as a bug in whichever screen was opened
+    second. `streak.streak_as_of` has the rule and why a stored value on its
+    own cannot be trusted; the clock is read here so that every read path does
+    not have to grow a `today` parameter for one subtraction.
+    """
+    if profile is None:
+        return 0
+    return streak_as_of(
+        profile.day_streak,
+        profile.last_active_date,
+        today_in_streak_tz(datetime.now(UTC)),
+    )
+
+
 def standing_of(profile: UserGameProfile | None, rating: int = DEFAULT_RATING) -> PlayerStanding:
     """Flatten a game profile into a standing.
 
@@ -46,7 +72,7 @@ def standing_of(profile: UserGameProfile | None, rating: int = DEFAULT_RATING) -
         rating=rating,
         level=effective_level(profile.total_exp, profile.benchmark_cleared_level),
         class_code=profile.class_code,
-        day_streak=profile.day_streak,
+        day_streak=live_day_streak(profile),
     )
 
 

@@ -1,7 +1,7 @@
 """The aggregator: what a profile reads when the rows behind it are missing,
 empty or full."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -25,6 +25,7 @@ from app.services.game.combat_stats import StatSourceKind, attack_for
 from app.services.game.energy import MAX_ENERGY
 from app.services.game.leveling import exp_for_level
 from app.services.game.season import RankTier
+from app.services.game.streak import today_in_streak_tz
 from app.services.profile.profile_service import ProfileService
 
 
@@ -49,10 +50,17 @@ def _make_profile(**overrides: object) -> UserGameProfile:
     profile.class_code = None
     profile.day_streak = 0
     profile.best_day_streak = 0
+    profile.last_active_date = None
     profile.energy = MAX_ENERGY
     profile.energy_updated_at = datetime.now(UTC)
     for name, value in overrides.items():
         setattr(profile, name, value)
+    # A streak always has a day behind it: `streak_after` writes the pair in one
+    # go, and every read of the number is interpreted against the day (see
+    # `player_card.live_day_streak`). Default it to today so a test that asks
+    # for a streak gets a live one; a test about a lapsed streak sets the day.
+    if profile.day_streak and profile.last_active_date is None:
+        profile.last_active_date = today_in_streak_tz(datetime.now(UTC))
     return profile
 
 
@@ -414,6 +422,52 @@ async def test_the_card_adds_up_class_and_streak() -> None:
     assert combat.mana == 10 + buff.bonus_starting_mana
     assert combat.atk == attack_for(900)
     assert combat.damage_permille == 900
+
+
+async def test_a_lapsed_streak_buys_nothing_and_shows_nothing() -> None:
+    """A player who stopped a month ago keeps `day_streak` in the column until
+    their next lesson rewrites it. It must not reach the card as a number, nor
+    `combat_stats.resolve` as a buff: the head start is pay for studying, and
+    `best_day_streak` is where the record of having done it lives."""
+    repository = FakeStatsRepository(
+        found=(
+            _make_user(),
+            _make_profile(
+                class_code="WARRIOR",
+                day_streak=10,
+                best_day_streak=10,
+                last_active_date=today_in_streak_tz(datetime.now(UTC))
+                - timedelta(days=30),
+            ),
+            None,
+        )
+    )
+    service = _service(repository, class_row=_make_class())
+
+    card = await service.get_public("user-1")
+
+    assert card.day_streak == 0
+    assert card.best_day_streak == 10
+    assert card.combat.hp == 115
+    assert card.combat.mana == 10
+    breakdown = await service.get_combat_breakdown("user-1")
+    assert [source.kind for source in breakdown.sources] == [StatSourceKind.CLASS]
+
+
+async def test_the_card_says_when_the_learner_was_last_active() -> None:
+    """Published so a client can tell a streak that is done for today from one
+    that is alive and still owed a lesson -- `day_streak` reads the same on
+    both days. The private half only: it is nobody else's business."""
+    yesterday = today_in_streak_tz(datetime.now(UTC)) - timedelta(days=1)
+    repository = FakeStatsRepository(
+        found=(_make_user(), _make_profile(day_streak=3, last_active_date=yesterday), None)
+    )
+    service = _service(repository)
+
+    own = await service.get_self("user-1")
+
+    assert own.day_streak == 3
+    assert own.last_active_date == yesterday
 
 
 async def test_the_breakdown_adds_up_to_the_totals() -> None:

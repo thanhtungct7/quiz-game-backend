@@ -23,6 +23,7 @@ from app.models.progress.user_lesson_progress import LessonProgressStatus, UserL
 from app.models.pve.lesson_battle import BattleStatus, LessonBattle
 from app.services.game.achievements import AchievementMetrics
 from app.services.game.leveling import effective_level
+from app.services.game.player_card import live_day_streak
 
 
 class AchievementRepository:
@@ -161,7 +162,12 @@ class AchievementRepository:
                 if profile is not None
                 else 1
             ),
-            day_streak=profile.day_streak if profile is not None else 0,
+            # The live streak, so the bar on a lapsed one reads 0/3 like the card
+            # does rather than holding at the day it stopped. Nothing already
+            # earned is lost: an unlock is one-way at the storage layer, and a
+            # streak that reached three was synced by the lesson that got it
+            # there -- see `achievements.is_unlocked`.
+            day_streak=live_day_streak(profile),
             best_day_streak=profile.best_day_streak if profile is not None else 0,
             challenges_mastered=int(counts[0]),
             total_attempts=int(counts[1]),
