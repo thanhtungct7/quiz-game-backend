@@ -39,21 +39,41 @@ class SmtpEmailService:
         message["From"] = str(self.config.smtp_from_email)
         message["To"] = recipient
 
+        # The code leads and the link trails, because the link is not tappable in the mailbox
+        # that matters: Gmail allows only a handful of schemes (http, https, mailto, ftp) in an
+        # href and strips the rest, so `quizgame://` arrives as plain text on the phone as well
+        # as the desktop. The anchor below is kept for the clients that do honour a custom
+        # scheme, but nothing in the wording may promise a tap.
         message.set_content(
             "Bạn vừa yêu cầu đặt lại mật khẩu Quiz Game.\n\n"
-            f"Mở liên kết sau để tiếp tục:\n{reset_link}\n\n"
-            f"Liên kết này sẽ hết hạn sau {expire_minutes} phút.\n"
+            'Mở app > Quên mật khẩu > "Đã có mã đặt lại? Nhập tại đây", rồi dán mã này:\n\n'
+            f"{reset_token}\n\n"
+            f"Mã có hiệu lực trong {expire_minutes} phút. Nếu bạn yêu cầu một mã mới, "
+            "mã này sẽ hết hiệu lực ngay.\n\n"
+            "Liên kết dưới đây mở thẳng màn đặt lại, nhưng Gmail để nó ở dạng chữ chứ không "
+            "bấm được; khi đó hãy chép nó vào thanh địa chỉ Chrome trên điện thoại.\n"
+            f"{reset_link}\n\n"
             "Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này.\n"
         )
         safe_link = html.escape(reset_link, quote=True)
+        safe_code = html.escape(reset_token)
+        # `word-break` because the code is 43 unbroken characters and would otherwise run off a
+        # phone screen; `user-select: all` so one tap selects the whole of it and nothing around it.
         message.add_alternative(
             f"""
 <html>
   <body>
     <p>Bạn vừa yêu cầu đặt lại mật khẩu Quiz Game.</p>
-    <p>Mở liên kết sau để tiếp tục:</p>
-    <p><a href="{safe_link}">{safe_link}</a></p>
-    <p>Liên kết này sẽ hết hạn sau {expire_minutes} phút.</p>
+    <p>Mở app &gt; Quên mật khẩu &gt; "Đã có mã đặt lại? Nhập tại đây", rồi dán mã này:</p>
+    <p style="font-family: monospace; font-size: 16px; word-break: break-all;
+              user-select: all; background: #f2f2f2; padding: 12px; border-radius: 6px;">
+      {safe_code}
+    </p>
+    <p>Mã có hiệu lực trong {expire_minutes} phút. Nếu bạn yêu cầu một mã mới, mã này sẽ hết
+       hiệu lực ngay.</p>
+    <p>Liên kết dưới đây mở thẳng màn đặt lại. Gmail thường để nó ở dạng chữ chứ không bấm
+       được; khi đó hãy chép nó vào thanh địa chỉ Chrome trên điện thoại.</p>
+    <p><a href="{safe_link}" style="word-break: break-all;">{safe_link}</a></p>
     <p>Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này.</p>
   </body>
 </html>
