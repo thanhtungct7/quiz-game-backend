@@ -96,6 +96,7 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 async def get_current_user_ws(
+    websocket: WebSocket,
     token: Annotated[str | None, Query()] = None,
 ) -> User:
     """Authenticate a WebSocket handshake from a `?token=` query parameter.
@@ -106,13 +107,23 @@ async def get_current_user_ws(
     length of a match and must not hold a transaction for that long.
     """
     unauthorized = WebSocketException(
-        code=status.WS_1008_POLICY_VIOLATION, reason="Invalid or expired credentials"
+        code=status.WS_1008_POLICY_VIOLATION,
+        reason="Invalid or expired credentials"
     )
-    if not token:
+
+    # 1. uu tien doc Authorization Header
+    auth_header = websocket.headers.get('authorization')
+    jwt_token: str | None = None
+    if auth_header and auth_header.lower().startswith("bearer "):
+        jwt_token = auth_header[7:].strip()
+    elif token:
+        jwt_token = token
+    
+    if not jwt_token:
         raise unauthorized
 
     try:
-        user_id = decode_access_token(token)
+        user_id = decode_access_token(jwt_token)
     except jwt.InvalidTokenError as exc:
         raise unauthorized from exc
 
