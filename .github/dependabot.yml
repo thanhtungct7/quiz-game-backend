@@ -1,0 +1,26 @@
+version: 2
+
+# Keeps the pinned versions in pyproject.toml moving. `pip-audit` in CI tells you a
+# dependency has a known vulnerability; this is what actually opens the pull request
+# that fixes it.
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # One pull request for the dev tooling rather than four: ruff, mypy and pytest
+      # moving is never interesting on its own.
+      dev-tooling:
+        patterns:
+          - ruff
+          - mypy
+          - pytest*
+
+  # The workflow actions themselves are dependencies too, and a compromised action
+  # runs with whatever the workflow's token can do.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

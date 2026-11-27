@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main, atbm]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# `app/core/config.py` builds `Settings` at import time and refuses two things:
+# a `GOOGLE_WEB_CLIENT_ID` shorter than one character, and a `SECRET_KEY` under 32.
+# `.env` is not in the repo (and must not be), so CI supplies throwaway values --
+# neither is a credential, and nothing here reaches a real Google project.
+env:
+  GOOGLE_WEB_CLIENT_ID: ci-not-a-real-client-id.apps.googleusercontent.com
+  SECRET_KEY: ci-only-secret-key-with-at-least-32-characters
+  ENVIRONMENT: testing
+
+jobs:
+  checks:
+    name: Lint, types and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install the package and its dev extras
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Ruff
+        # This is the SAST step as much as the lint step: the `S` ruleset selected in
+        # pyproject.toml is flake8-bandit, so it is what catches hardcoded secrets,
+        # weak hashes, unsafe subprocess use and string-built SQL.
+        run: ruff check --output-format=github .
+
+      - name: mypy
+        # `strict = true` in pyproject.toml, so an untyped or wrongly typed path fails
+        # here rather than at runtime in a route nobody exercised.
+        run: mypy app
+
+      - name: Tests
+        # `-m "not slow"` leaves out the one test that reads the 240 MB reading corpus,
+        # which is not in the repo.
+        run: pytest -m "not slow"
+
+  migrations:
+    name: Migration chain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install the package
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Exactly one head
+        # Two people adding a migration on top of the same revision is the usual way a
+        # chain forks, and `alembic upgrade head` then fails on a branch point -- on
+        # whichever machine runs it next, which is normally not the machine that forked
+        # it. `alembic heads` reads the versions directory only, so this needs no
+        # database.
+        run: |
+          heads=$(alembic heads | grep -c '(head)' || true)
+          if [ "$heads" -ne 1 ]; then
+            echo "::error::Expected exactly one Alembic head, found $heads"
+            alembic heads
+            exit 1
+          fi
+          echo "One head: $(alembic heads)"
+
+  audit:
+    name: Dependency vulnerabilities
+    runs-on: ubuntu-latest
+    # Its own job on purpose: a CVE published in a transitive dependency is news about
+    # the outside world, not a regression in this branch, and it should not hide
+    # whether the branch's own tests pass.
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install the package and pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install pip-audit
+
+      - name: pip-audit
+        # Audits what is actually installed, resolved versions included, against the
+        # PyPI advisory database. To accept one knowingly -- an advisory with no fixed
+        # release yet, say -- add `--ignore-vuln GHSA-xxxx-xxxx-xxxx` here with a
+        # comment saying why, rather than dropping the step.
+        run: pip-audit --strict --desc
