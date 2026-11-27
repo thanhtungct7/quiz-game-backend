@@ -19,6 +19,14 @@ class RefreshToken(Base):
         ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     token_hash: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    # Every token descended from one login shares this id, so a replay can revoke the
+    # whole chain at once -- see AuthService._handle_replay. A fresh login opens a new
+    # family; a rotation stays in the one it came from. The default is only a safety
+    # net: AuthService always sets it explicitly, which is also what makes it visible
+    # to tests that never touch a database.
+    family_id: Mapped[str] = mapped_column(
+        String(36), nullable=False, index=True, default=lambda: str(uuid4())
+    )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

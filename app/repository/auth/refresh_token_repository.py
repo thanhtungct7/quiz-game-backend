@@ -44,6 +44,24 @@ class RefreshTokenRepository:
         token.revoked_at = revoked_at
         await self.db.commit()
 
+    async def revoke_family(self, family_id: str, revoked_at: datetime) -> None:
+        """Revoke every live token descended from one login.
+
+        Commits, unlike `revoke_all_for_user` below: this one is called from
+        `AuthService`, which has no session of its own to commit, and the revocation
+        has to survive the exception raised immediately after it.
+        """
+        statement = (
+            update(RefreshToken)
+            .where(
+                RefreshToken.family_id == family_id,
+                RefreshToken.revoked_at.is_(None),
+            )
+            .values(revoked_at=revoked_at)
+        )
+        await self.db.execute(statement)
+        await self.db.commit()
+
     async def revoke_all_for_user(
             self,
             user_id: str,

@@ -1,4 +1,6 @@
 from datetime import UTC, datetime, timedelta
+from typing import NoReturn
+from uuid import uuid4
 
 from app.core.config import settings
 from app.core.exceptions import (
@@ -7,6 +9,7 @@ from app.core.exceptions import (
     InactiveUserError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
+    RefreshTokenReplayError,
 )
 from app.core.security import (
     create_access_token,
@@ -65,24 +68,49 @@ class AuthService:
     async def refresh(self, raw_refresh_token: str) -> TokenResponse:
         """Exchange a still-valid refresh token for a new pair, rotating the
         old one out (`for_update` locks the row so a token can't be replayed
-        by two concurrent refresh calls to mint two live pairs)."""
+        by two concurrent refresh calls to mint two live pairs).
+
+        A token that was *already* rotated out takes the other path, through
+        `_handle_replay`, which does not return.
+        """
         now = datetime.now(UTC)
         stored_token = await self.refresh_tokens.get_refresh_token_by_hash(
             hash_refresh_token(raw_refresh_token),
             for_update=True,
         )
-        if (
-            stored_token is None
-            or stored_token.revoked_at is not None
-            or stored_token.expires_at <= now
-        ):
+        if stored_token is None or stored_token.expires_at <= now:
             raise InvalidRefreshTokenError("Invalid or expired refresh token")
+
+        if stored_token.revoked_at is not None:
+            await self._handle_replay(stored_token, now)
 
         user = await self.users.get_by_id(stored_token.user_id)
         if user is None or not user.is_active:
             raise InvalidRefreshTokenError("Invalid or expired refresh token")
 
         return await self._issue_token_pair(user, rotated_from=stored_token)
+
+    async def _handle_replay(self, replayed: RefreshToken, now: datetime) -> NoReturn:
+        """Answer a refresh token that has already been rotated out.
+
+        Two things produce one, and from here they are indistinguishable: a stolen copy
+        being redeemed, or the real client never receiving the response to its own
+        refresh and retrying with the token it still has. So the hostile reading is the
+        one to act on, and the answer OAuth 2.1 gives is to revoke the whole family --
+        every token descended from that login.
+
+        What that buys: a stolen refresh token can no longer be traded for a live
+        session, and since the thief's own replacement dies with the family too,
+        neither side keeps one. The theft surfaces as a single forced re-login instead
+        of an attacker riding along beside the user for the token's full 30 days.
+
+        What it costs: that lost-response retry signs the user out once. Taken
+        deliberately -- rotation alone already rejects the replayed token, but it
+        leaves every token minted after it spendable, which is exactly what a thief
+        who refreshed first would be holding.
+        """
+        await self.refresh_tokens.revoke_family(replayed.family_id, now)
+        raise RefreshTokenReplayError("Refresh token has already been used")
 
     async def logout(self, raw_refresh_token: str) -> None:
         """Revoke one refresh token; a token that's unknown or already
@@ -111,6 +139,9 @@ class AuthService:
             user_id=user.id,
             token_hash=hash_refresh_token(raw_refresh_token),
             expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+            # A fresh login opens a new family; a rotation stays in the one it came
+            # from, so one login's whole chain of tokens revokes together.
+            family_id=rotated_from.family_id if rotated_from is not None else str(uuid4()),
         )
 
         if rotated_from is None:

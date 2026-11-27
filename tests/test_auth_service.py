@@ -7,6 +7,7 @@ from app.core.exceptions import (
     AccountLinkRequiredError,
     InvalidCredentialsError,
     InvalidRefreshTokenError,
+    RefreshTokenReplayError,
 )
 from app.core.security import hash_password, hash_refresh_token
 from app.models.auth.refresh_token import RefreshToken
@@ -72,6 +73,14 @@ class FakeRefreshTokenRepository:
     async def revoke(self, token: RefreshToken, revoked_at: datetime) -> None:
         token.revoked_at = revoked_at
 
+    async def revoke_family(self, family_id: str, revoked_at: datetime) -> None:
+        for token in self.tokens.values():
+            if token.family_id == family_id and token.revoked_at is None:
+                token.revoked_at = revoked_at
+
+    def live_tokens(self) -> list[RefreshToken]:
+        return [token for token in self.tokens.values() if token.revoked_at is None]
+
 
 def make_service() -> tuple[AuthService, FakeRefreshTokenRepository]:
     user = User(
@@ -110,6 +119,92 @@ async def test_refresh_rotates_token_and_rejects_reuse() -> None:
     assert old_token.revoked_at is not None
     with pytest.raises(InvalidRefreshTokenError):
         await service.refresh(first_pair.refresh_token)
+
+
+@pytest.mark.asyncio
+async def test_each_login_opens_its_own_token_family() -> None:
+    service, refresh_tokens = make_service()
+
+    phone = await service.login("player@example.com", "strong-password")
+    tablet = await service.login("player@example.com", "strong-password")
+
+    phone_family = refresh_tokens.tokens[hash_refresh_token(phone.refresh_token)].family_id
+    tablet_family = refresh_tokens.tokens[hash_refresh_token(tablet.refresh_token)].family_id
+    assert phone_family is not None
+    assert phone_family != tablet_family
+
+
+@pytest.mark.asyncio
+async def test_rotation_keeps_the_token_in_the_family_it_came_from() -> None:
+    service, refresh_tokens = make_service()
+    first_pair = await service.login("player@example.com", "strong-password")
+    original = refresh_tokens.tokens[hash_refresh_token(first_pair.refresh_token)]
+
+    second_pair = await service.refresh(first_pair.refresh_token)
+    rotated = refresh_tokens.tokens[hash_refresh_token(second_pair.refresh_token)]
+
+    assert rotated.family_id == original.family_id
+
+
+@pytest.mark.asyncio
+async def test_replaying_a_rotated_token_revokes_the_whole_family() -> None:
+    """The point of family revocation: rotation alone leaves the token minted *after*
+    the stolen one spendable, which is what a thief who refreshed first would hold."""
+    service, refresh_tokens = make_service()
+    stolen = await service.login("player@example.com", "strong-password")
+    # The thief gets there first and trades the stolen token in for a live pair.
+    thief_pair = await service.refresh(stolen.refresh_token)
+
+    # The real client then retries with the copy it still has.
+    with pytest.raises(RefreshTokenReplayError):
+        await service.refresh(stolen.refresh_token)
+
+    # Neither side keeps a session: the thief's replacement died with the family.
+    assert refresh_tokens.live_tokens() == []
+    with pytest.raises(InvalidRefreshTokenError):
+        await service.refresh(thief_pair.refresh_token)
+
+
+@pytest.mark.asyncio
+async def test_a_replay_leaves_the_other_devices_signed_in() -> None:
+    """Revocation stops at the family, so a theft on one device does not sign out a
+    login that has nothing to do with it."""
+    service, _ = make_service()
+    phone = await service.login("player@example.com", "strong-password")
+    tablet = await service.login("player@example.com", "strong-password")
+    await service.refresh(phone.refresh_token)
+
+    with pytest.raises(RefreshTokenReplayError):
+        await service.refresh(phone.refresh_token)
+
+    still_works = await service.refresh(tablet.refresh_token)
+    assert still_works.access_token
+
+
+@pytest.mark.asyncio
+async def test_a_replay_is_still_reported_to_the_client_as_a_401() -> None:
+    """The route maps `InvalidRefreshTokenError` to 401, and a replay must not be
+    distinguishable from any other bad token -- that would confirm to an attacker that
+    the token it holds was genuine."""
+    service, _ = make_service()
+    pair = await service.login("player@example.com", "strong-password")
+    await service.refresh(pair.refresh_token)
+
+    with pytest.raises(InvalidRefreshTokenError):
+        await service.refresh(pair.refresh_token)
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_token_is_rejected_without_revoking_anything() -> None:
+    """A guess at a token that was never issued must not be able to sign anybody out."""
+    service, refresh_tokens = make_service()
+    pair = await service.login("player@example.com", "strong-password")
+
+    with pytest.raises(InvalidRefreshTokenError):
+        await service.refresh("never-issued-token")
+
+    assert len(refresh_tokens.live_tokens()) == 1
+    assert refresh_tokens.live_tokens()[0].token_hash == hash_refresh_token(pair.refresh_token)
 
 
 @pytest.mark.asyncio

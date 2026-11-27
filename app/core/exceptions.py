@@ -14,6 +14,15 @@ class InvalidRefreshTokenError(AuthenticationError):
     """Raised when a refresh token is invalid, expired, or revoked."""
 
 
+class RefreshTokenReplayError(InvalidRefreshTokenError):
+    """Raised when a refresh token that was already rotated out is presented again.
+
+    A subclass of `InvalidRefreshTokenError` on purpose: the client is told the same
+    401 either way, because telling it apart would hand an attacker confirmation that
+    the token it holds was genuine. The distinct type is for logging and for tests.
+    """
+
+
 class InvalidGoogleTokenError(AuthenticationError):
     """Raised when a Google ID token cannot be verified."""
 
