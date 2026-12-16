@@ -3,14 +3,30 @@ services:
     build: .
     env_file: .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://quiz:quiz@tt-postgres:5432/quiz
+      DATABASE_URL: postgresql+asyncpg://quiz:quiz@postgres:5432/quiz
+    depends_on:
+      postgres:
+        condition: service_healthy
     command: >-
       sh -c "alembic upgrade head &&
       uvicorn app.main:app --host 0.0.0.0 --port 8000"
     ports:
       - "8000:8000"
-    networks:
-      - tt-network
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: quiz
+      POSTGRES_PASSWORD: quiz
+      POSTGRES_DB: quiz
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "quiz", "-d", "quiz"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
     restart: unless-stopped
 
   # Development mail sink: catches the password reset emails so they can be read at
@@ -21,11 +37,7 @@ services:
     ports:
       - "8025:8025"
       - "1025:1025"
-    networks:
-      - tt-network
     restart: unless-stopped
 
-networks:
-  tt-network:
-    external: true
-    name: tt-backend_tt-net
+volumes:
+  postgres-data:
