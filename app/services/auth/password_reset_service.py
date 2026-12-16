@@ -16,9 +16,11 @@ from app.repository.auth.password_reset_token_repository import PasswordResetTok
 from app.repository.auth.refresh_token_repository import RefreshTokenRepository
 from app.repository.auth.user_repository import UserRepository
 from app.services.auth.email_service import EmailService
+from app.core.security import create_password_reset_code, hash_password_reset_code
 
 logger = logging.getLogger(__name__)
 
+MAX_ATTEMPTS = 5
 
 class PasswordResetService:
     def __init__(
@@ -54,8 +56,8 @@ class PasswordResetService:
         if user is None or not user.is_active or user.hashed_password is None:
             return
         now = datetime.now(UTC)
-        raw_token = create_password_reset_token()
-        token_hash = hash_password_reset_token(raw_token)
+        raw_code = create_password_reset_code()
+        token_hash = hash_password_reset_code(raw_code, user.id)
         reset_token = PasswordResetToken(
             user_id=user.id,
             token_hash=token_hash,
@@ -64,9 +66,9 @@ class PasswordResetService:
         await self.reset_tokens.replace_active_token(reset_token, revoked_at=now)
 
         if background_tasks is None:
-            await self._send_reset_email(user.email, raw_token)
+            await self._send_reset_email(user.email, raw_code)
         else:
-            background_tasks.add_task(self._send_reset_email, user.email, raw_token)
+            background_tasks.add_task(self._send_reset_email, user.email, raw_code)
 
     async def _send_reset_email(self, recipient: str, raw_token: str) -> None:
         try:
@@ -79,25 +81,31 @@ class PasswordResetService:
             # nothing useful to tell the caller, who has had its 202 either way.
             logger.exception("Could not send the password reset email")
 
-    async def reset_password(self, token: str, new_password: str) -> None:
+    async def reset_password(self, email: str, code: str, new_password: str) -> None:
         """Consume a one-time reset token to set a new password and sign
         the user out everywhere, so a leaked session can't survive a reset
         the account owner triggered because they suspected a compromise."""
-        now = datetime.now(UTC)
-        token_hash = hash_password_reset_token(token)
-        reset_token = await self.reset_tokens.get_by_hash_for_update(token_hash)
+        user = await self.users.get_user_by_email(email)
+        if user is None or not user.is_active: 
+            raise InvalidPasswordResetTokenError("Email not found or code invalid")
 
-        if (
-            reset_token is None
-            or reset_token.used_at is not None
-            or reset_token.revoked_at is not None
-            or reset_token.expires_at < now
-        ):
+        now = datetime.now(UTC)
+        reset_token = await self.reset_tokens.get_activate_token_by_user_id(user.id)
+
+        if reset_token is None or reset_token.expires_at < now:
             raise InvalidPasswordResetTokenError("Invalid or expired password reset token")
 
-        user = await self.users.get_by_id(reset_token.user_id)
-        if user is None or not user.is_active or user.hashed_password is None:
-            raise InvalidPasswordResetTokenError("Invalid password reset token")
+        if reset_token.attempts >= MAX_ATTEMPTS:
+            reset_token.revoked_at = now
+            await self.db.commit()
+            raise InvalidPasswordResetTokenError("Password reset token has been used too many times")
+
+        expected_hash = hash_password_reset_code(code, user.id)
+        if reset_token.token_hash != expected_hash:
+            reset_token.attempts +=1
+            await self.db.commit()
+            remaining = MAX_ATTEMPTS - reset_token.attempts
+            raise InvalidPasswordResetTokenError(f"Invalid password reset token. {remaining} attempts remaining.")
 
         user.hashed_password = hash_password(new_password)
         reset_token.used_at = now

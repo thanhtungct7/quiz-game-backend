@@ -27,11 +27,6 @@ class SmtpEmailService:
         recipient: str,
         reset_token: str,
     ) -> None:
-        encoded_token = quote(reset_token, safe="")
-        reset_url = str(self.config.password_reset_url)
-        separator = "&" if "?" in reset_url else "?"
-        reset_link = f"{reset_url}{separator}token={encoded_token}"
-
         expire_minutes = self.config.password_reset_expire_minutes
 
         message = EmailMessage()
@@ -48,32 +43,22 @@ class SmtpEmailService:
             "Bạn vừa yêu cầu đặt lại mật khẩu Quiz Game.\n\n"
             'Mở app > Quên mật khẩu > "Đã có mã đặt lại? Nhập tại đây", rồi dán mã này:\n\n'
             f"{reset_token}\n\n"
-            f"Mã có hiệu lực trong {expire_minutes} phút. Nếu bạn yêu cầu một mã mới, "
-            "mã này sẽ hết hiệu lực ngay.\n\n"
-            "Liên kết dưới đây mở thẳng màn đặt lại, nhưng Gmail để nó ở dạng chữ chứ không "
-            "bấm được; khi đó hãy chép nó vào thanh địa chỉ Chrome trên điện thoại.\n"
-            f"{reset_link}\n\n"
+            f"Mã có hiệu lực trong {expire_minutes} phút. Tuyệt đối không chia sẻ mã này với bất kỳ ai.\n"
             "Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này.\n"
         )
-        safe_link = html.escape(reset_link, quote=True)
-        safe_code = html.escape(reset_token)
         # `word-break` because the code is 43 unbroken characters and would otherwise run off a
         # phone screen; `user-select: all` so one tap selects the whole of it and nothing around it.
         message.add_alternative(
             f"""
 <html>
-  <body>
-    <p>Bạn vừa yêu cầu đặt lại mật khẩu Quiz Game.</p>
-    <p>Mở app &gt; Quên mật khẩu &gt; "Đã có mã đặt lại? Nhập tại đây", rồi dán mã này:</p>
-    <p style="font-family: monospace; font-size: 16px; word-break: break-all;
-              user-select: all; background: #f2f2f2; padding: 12px; border-radius: 6px;">
-      {safe_code}
-    </p>
-    <p>Mã có hiệu lực trong {expire_minutes} phút. Nếu bạn yêu cầu một mã mới, mã này sẽ hết
-       hiệu lực ngay.</p>
-    <p>Liên kết dưới đây mở thẳng màn đặt lại. Gmail thường để nó ở dạng chữ chứ không bấm
-       được; khi đó hãy chép nó vào thanh địa chỉ Chrome trên điện thoại.</p>
-    <p><a href="{safe_link}" style="word-break: break-all;">{safe_link}</a></p>
+  <body style="font-family: sans-serif; text-align: center; padding: 20px;">
+    <h2>Bạn vừa yêu cầu đặt lại mật khẩu Quiz Game.</h2>
+    <p>Nhập mã xác thực 6 chữ số dưới đây vào trong ứng dụng:</p>
+    <div style="font-size: 32px; font-weight:bold; letter-spacing: 8px; color: #2563EB;
+                background: #F3F4F6; padding: 16px; border-radius: 8px; margin: 24px auto; mã-width: 300px;">
+      {reset_token}
+    </div>
+    <p>Mã có hiệu lực trong {expire_minutes} phút. Tuyệt đối không chia sẻ mã này với bất kỳ ai.</p>
     <p>Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này.</p>
   </body>
 </html>

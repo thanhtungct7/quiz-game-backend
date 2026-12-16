@@ -44,3 +44,22 @@ class PasswordResetTokenRepository:
         result = await self.db.execute(statement)
         return result.scalar_one_or_none()
     
+
+    async def get_activate_token_by_user_id(
+            self,
+            user_id: str,
+    ) -> PasswordResetToken | None:
+        statement = (
+            select(PasswordResetToken)
+            .where(
+                PasswordResetToken.user_id == user_id,
+                PasswordResetToken.used_at.is_(None),
+                PasswordResetToken.revoked_at.is_(None),
+            )
+            .order_by(PasswordResetToken.created_at.desc())
+            .limit(1)
+            .with_for_update()
+        )
+
+        result = await self.db.execute(statement)
+        return result.scalar_one_or_none()

@@ -168,10 +168,13 @@ async def reset_password(
     service: PasswordResetServiceDependency,
 ) -> Response:
     try:
-        await service.reset_password(payload.token, payload.new_password)
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
+        await service.reset_password(
+            email=str(payload.email),
+            code=payload.code,
+            new_password=payload.new_password
+        )
     except InvalidPasswordResetTokenError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(exc),
+            detail=str(exc.message),
         ) from exc
