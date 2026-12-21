@@ -1,0 +1,112 @@
+from datetime import datetime
+from enum import StrEnum
+
+from pydantic import BaseModel, Field
+
+from app.models.content.challenge import ChallengeType
+from app.schemas.content.course_content import ChallengePublicRead
+
+
+class ReviewAnswerRequest(BaseModel):
+    """One answer, in whichever shape the challenge takes (see AnswerCheckRequest)."""
+
+    challenge_id: str
+    selected_option_id: str | None = None
+    selected_option_ids: list[str] | None = None
+
+
+# --- remediation gate ---------------------------------------------------------
+
+
+class RemediationBrief(BaseModel):
+    lesson_id: str
+    total: int
+    remaining: int
+
+
+class RemediationItemRead(BaseModel):
+    challenge: ChallengePublicRead
+    cleared: bool
+    attempts: int
+
+
+class RemediationRead(RemediationBrief):
+    items: list[RemediationItemRead]
+
+
+class RemediationAnswerResult(BaseModel):
+    challenge_id: str
+    correct: bool
+    correct_option_ids: list[str]
+    explanation: str | None
+    remaining: int
+    completed: bool
+
+
+# --- notebook -----------------------------------------------------------------
+
+
+class MistakeFilter(StrEnum):
+    ACTIVE = "active"
+    MASTERED = "mastered"
+    ALL = "all"
+
+
+class MistakeOptionRead(BaseModel):
+    id: str
+    text: str
+    # None while the question sits on the learner's open Benchmark Exam paper.
+    correct: bool | None
+    image_src: str | None
+    audio_src: str | None
+
+
+class MistakeRead(BaseModel):
+    challenge_id: str
+    lesson_id: str
+    lesson_title: str
+    question: str
+    type: ChallengeType
+    options: list[MistakeOptionRead]
+    correct_text: str | None
+    explanation: str | None
+    wrong_count: int
+    box: int
+    mastered: bool
+    last_wrong_at: datetime
+    due_at: datetime | None
+
+
+class MistakePage(BaseModel):
+    total: int
+    items: list[MistakeRead]
+
+
+# --- spaced review ------------------------------------------------------------
+
+
+class ReviewSummary(BaseModel):
+    due_count: int
+    active_count: int
+    mastered_count: int
+    open_remediations: int
+
+
+class ReviewSessionItem(BaseModel):
+    challenge: ChallengePublicRead
+    box: int
+
+
+class ReviewSession(BaseModel):
+    due_count: int
+    items: list[ReviewSessionItem] = Field(default_factory=list)
+
+
+class ReviewAnswerResult(BaseModel):
+    challenge_id: str
+    correct: bool
+    correct_option_ids: list[str]
+    explanation: str | None
+    box: int
+    mastered: bool
+    next_due_at: datetime | None

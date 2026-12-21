@@ -251,6 +251,18 @@ class BenchmarkExamService:
             and accepts_answers_at(attempt.expires_at, now)
         )
 
+    async def locked_challenge_ids(
+        self, user_id: str, now: datetime | None = None
+    ) -> set[str]:
+        """Every question on the player's open paper, for the review screens:
+        they reveal answers, so a question being sat must stay out of them
+        until the sitting stops taking answers."""
+        now = now or datetime.now(UTC)
+        attempt = await self.attempts.get_in_progress(user_id)
+        if attempt is None or not accepts_answers_at(attempt.expires_at, now):
+            return set()
+        return set(attempt.question_ids)
+
     # --- internals -----------------------------------------------------------
 
     async def _draw_paper(self, user_id: str) -> list[ChallengePublicRead]:

@@ -61,6 +61,7 @@ from app.schemas.pve.events import (
     StreakChangeRead,
     envelope,
 )
+from app.schemas.review.review import RemediationBrief
 from app.services.game.combat import (
     Blow,
     apply_damage,
@@ -282,6 +283,8 @@ class BattleEngine:
             explanation=battle.explanations.get(question.id),
         )
         blow = self._settle_answer(battle, question, answer, now)
+        if not answer.is_correct and question.id not in battle.wrong_ids:
+            battle.wrong_ids.append(question.id)
 
         lockout_ms = CORRECT_LOCKOUT_MS if answer.is_correct else WRONG_LOCKOUT_MS
         battle.lockout_until = now + lockout_ms / 1000.0
@@ -703,11 +706,17 @@ class BattleEngine:
                     battle, BattleResult(status=status, end_reason=end_reason)
                 )
             )
-        # Winning the gate is what finishes the lesson on the path. Shielded for
-        # the same reason the payout is: the socket tearing down is often what
-        # runs this, and a half-applied completion is a lesson the player cleared
-        # and cannot leave.
-        if battle.persisted and status is BattleStatus.WON:
+        # Every miss goes into the notebook, won or lost. A win with misses
+        # does not finish the lesson: it opens a remediation gate, and the
+        # lesson completes once each missed question has been answered right.
+        remediation = None
+        if battle.persisted:
+            remediation = await self._settle_mistakes(battle, status)
+        # Winning the gate cleanly is what finishes the lesson on the path.
+        # Shielded for the same reason the payout is: the socket tearing down is
+        # often what runs this, and a half-applied completion is a lesson the
+        # player cleared and cannot leave.
+        if battle.persisted and status is BattleStatus.WON and remediation is None:
             await asyncio.shield(
                 self.persistence.complete_lesson(battle.user_id, battle.lesson_id)
             )
@@ -740,9 +749,27 @@ class BattleEngine:
                 loot=_loot_read(rewards.loot),
                 streak=_streak_read(rewards.streak),
                 quests_completed=_quests_read(quests),
+                remediation=remediation,
             ),
         )
         await self._teardown(battle)
+
+    async def _settle_mistakes(
+        self, battle: LiveBattle, status: BattleStatus
+    ) -> RemediationBrief | None:
+        """The gate the lesson now stands behind, or None.
+
+        A failure here must not cost the player their result screen, but it
+        must not hand them a lesson they have not earned either: a win whose
+        misses could not be written is gated on whatever is already stored,
+        which for a first win means completing as before.
+        """
+        won = status is BattleStatus.WON
+        try:
+            return await asyncio.shield(self.persistence.settle_mistakes(battle, won=won))
+        except Exception:  # noqa: BLE001 -- see above
+            logger.exception("Could not settle the mistakes of battle %s", battle.battle_id)
+            return None
 
     async def _drain_grading(self, battle: LiveBattle) -> None:
         """Let the study path finish writing before progress is read back."""

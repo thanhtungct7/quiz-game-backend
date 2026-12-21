@@ -17,6 +17,7 @@ from app.api.routes.notification import notifications
 from app.api.routes.profile import profile
 from app.api.routes.progress import progress
 from app.api.routes.pve import battle, battle_ws
+from app.api.routes.review import review
 
 api_router = APIRouter()
 api_router.include_router(health.router, tags=["health"])
@@ -41,6 +42,7 @@ api_router.include_router(battle_ws.router, prefix="/battles", tags=["pve"])
 api_router.include_router(
     conversation.router, prefix="/conversations", tags=["conversation"]
 )
+api_router.include_router(review.router, prefix="/review", tags=["review"])
 api_router.include_router(
     notifications.router, prefix="/notifications", tags=["notifications"]
 )

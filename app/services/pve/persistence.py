@@ -41,8 +41,10 @@ from app.repository.game.monster_repository import MonsterRepository
 from app.repository.game.user_skill_repository import UserSkillRepository
 from app.repository.progress.user_progress_repository import UserProgressRepository
 from app.repository.pve.lesson_battle_repository import LessonBattleRepository
+from app.repository.review.review_repository import ReviewRepository
 from app.schemas.content.quiz import AnswerCheckResult, QuizSetWithAnswers
 from app.schemas.pve.events import ErrorCode, LessonProgressChange
+from app.schemas.review.review import RemediationBrief
 from app.services.content.quiz_service import QuizService
 from app.services.game.achievement_service import AchievementService
 from app.services.game.daily_quest_service import CompletedQuest, DailyQuestTracker
@@ -63,6 +65,7 @@ from app.services.pve.catalog import resolve_for_lesson
 from app.services.pve.monster import MonsterProfile
 from app.services.pve.rewards import BattleRewardInput, compute_battle_reward, replayed
 from app.services.pve.state import LiveBattle
+from app.services.review.review_service import ReviewService
 
 # A path lesson holds about ten questions; the cap is only here so a bank
 # lesson opened by mistake cannot turn into a hundred-round fight.
@@ -126,6 +129,10 @@ class BattlePersistence(Protocol):
     async def create_battle(self, battle: LiveBattle) -> None: ...
 
     async def save_result(self, battle: LiveBattle, result: BattleResult) -> BattleRewards: ...
+
+    async def settle_mistakes(
+        self, battle: LiveBattle, *, won: bool
+    ) -> RemediationBrief | None: ...
 
     async def complete_lesson(self, user_id: str, lesson_id: str) -> None: ...
 
@@ -335,6 +342,45 @@ class DatabaseBattlePersistence:
             first_clear=settlement.first_clear,
             loot=settlement.loot,
             streak=settlement.streak,
+        )
+
+    async def settle_mistakes(
+        self, battle: LiveBattle, *, won: bool
+    ) -> RemediationBrief | None:
+        """Write the battle's misses into the notebook and, for a win, decide
+        whether the lesson completes now or stands behind a remediation gate.
+
+        Returns the open gate, or None when the win completes the lesson.
+        """
+        async with AsyncSessionFactory() as db:
+            progress = self._progress_service(db)
+            return await ReviewService(
+                review=ReviewRepository(db),
+                challenges=ChallengeRepository(db),
+                progress=UserProgressRepository(db),
+                complete_lesson=progress.mark_lesson_completed,
+            ).settle_battle(
+                battle.user_id,
+                battle.lesson_id,
+                battle.battle_id,
+                battle.wrong_ids,
+                won=won,
+            )
+
+    @staticmethod
+    def _progress_service(db: AsyncSession) -> ProgressService:
+        return ProgressService(
+            progress=UserProgressRepository(db),
+            challenges=ChallengeRepository(db),
+            lessons=LessonRepository(db),
+            units=UnitRepository(db),
+            courses=CourseRepository(db),
+            rewards=LessonRewardService(
+                profiles=GameProfileRepository(db),
+                activity=ActivityRepository(db),
+                achievements=AchievementService(AchievementRepository(db)),
+                quests=DailyQuestTracker(DailyQuestRepository(db)),
+            ),
         )
 
     async def complete_lesson(self, user_id: str, lesson_id: str) -> None:

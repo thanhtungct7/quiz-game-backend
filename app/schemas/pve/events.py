@@ -26,6 +26,7 @@ from app.models.progress.user_lesson_progress import LessonProgressStatus
 from app.models.pve.lesson_battle import BattleEndReason, BattleStatus
 from app.schemas.content.course_content import ChallengePublicRead
 from app.schemas.game.quest import QuestCompletedRead
+from app.schemas.review.review import RemediationBrief
 from app.services.game.combat import StrikeKind
 from app.services.pve.monster import MonsterIntentKind
 
@@ -323,6 +324,9 @@ class BattleFinishedData(BaseModel):
     streak: StreakChangeRead | None = None
     # Daily quests this battle finished, the lesson it completed included.
     quests_completed: list[QuestCompletedRead] = Field(default_factory=list)
+    # Set when a win left the lesson behind a remediation gate: the questions
+    # missed in the fight must be answered right before the lesson completes.
+    remediation: RemediationBrief | None = None
 
 
 class PongData(BaseModel):

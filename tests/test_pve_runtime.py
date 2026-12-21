@@ -26,6 +26,7 @@ from app.models.pve.lesson_battle import BattleEndReason, BattleStatus
 from app.schemas.content.course_content import ChallengeOptionPublicRead, ChallengePublicRead
 from app.schemas.content.quiz import AnswerCheckResult, QuizSetWithAnswers
 from app.schemas.pve.events import ErrorCode, LessonProgressChange, ServerEvent
+from app.schemas.review.review import RemediationBrief
 from app.services.game.daily_quest_service import CompletedQuest
 from app.services.game.loadout import EquippedSkill, PlayerLoadout, default_loadout
 from app.services.game.settlement import ExpAward, GoldAward
@@ -199,6 +200,9 @@ class FakePersistence:
         self.graded: list[tuple[str, str, list[str]]] = []
         # Every lesson the engine asked to be marked finished, in order.
         self.completed: list[tuple[str, str]] = []
+        # The misses each settled battle handed over, and whether it was won.
+        self.mistakes: list[tuple[list[str], bool]] = []
+        self.lesson_already_completed = False
         # Daily quests the battle "finished", and when the engine asked.
         self.quests_done: list[CompletedQuest] = []
         self.quest_reads: list[tuple[str, datetime]] = []
@@ -261,6 +265,21 @@ class FakePersistence:
             exp=ExpAward(before=0, after=EXP_PER_WIN, level_before=1, level_after=1),
             gold=GoldAward(before=0, after=GOLD_PER_WIN),
             first_clear=True,
+        )
+
+    async def settle_mistakes(
+        self, battle: LiveBattle, *, won: bool
+    ) -> RemediationBrief | None:
+        """Gates a first win that missed anything, as `ReviewService` does --
+        unless the test says the lesson was cleared before this battle."""
+        await asyncio.sleep(0)
+        self.mistakes.append((list(battle.wrong_ids), won))
+        if not won or not battle.wrong_ids or self.lesson_already_completed:
+            return None
+        return RemediationBrief(
+            lesson_id=battle.lesson_id,
+            total=len(battle.wrong_ids),
+            remaining=len(battle.wrong_ids),
         )
 
     async def complete_lesson(self, user_id: str, lesson_id: str) -> None:
@@ -631,6 +650,75 @@ async def test_dropping_the_monster_finishes_the_lesson_behind_the_gate() -> Non
 
     assert socket.first(ServerEvent.BATTLE_FINISHED) is not None
     assert persistence.completed == [(user.id, LESSON)]
+
+
+async def test_a_win_with_misses_gates_the_lesson_instead_of_finishing_it() -> None:
+    """Beating the monster is not enough: every question missed in the fight
+    must be answered right in the remediation before the lesson completes."""
+    persistence = FakePersistence(monster=_monster(max_hp=20))
+    engine = _engine(persistence)
+    socket, user = await _start(engine)
+
+    missed = _current_question(socket)["question"]["id"]
+    await _answer(engine, user, socket, correct=False)
+    await _answer(engine, user, socket, correct=True)
+    await _settle()
+
+    finished = socket.first(ServerEvent.BATTLE_FINISHED)
+    assert finished is not None
+    assert finished["outcome"] == BattleStatus.WON.value
+    assert finished["remediation"] == {"lesson_id": LESSON, "total": 1, "remaining": 1}
+    assert persistence.completed == []
+    assert persistence.mistakes == [([missed], True)]
+    # The fight itself still pays: the gate holds back the lesson, not the loot.
+    assert finished["exp"]["delta"] == EXP_PER_WIN
+
+
+async def test_a_clean_win_finishes_the_lesson_with_no_remediation() -> None:
+    persistence = FakePersistence(monster=_monster(max_hp=20))
+    engine = _engine(persistence)
+    socket, user = await _start(engine)
+
+    await _answer(engine, user, socket, correct=True)
+    await _settle()
+
+    finished = socket.first(ServerEvent.BATTLE_FINISHED)
+    assert finished is not None
+    assert finished["remediation"] is None
+    assert persistence.completed == [(user.id, LESSON)]
+    assert persistence.mistakes == [([], True)]
+
+
+async def test_a_replayed_lesson_is_never_gated_again() -> None:
+    persistence = FakePersistence(monster=_monster(max_hp=20))
+    persistence.lesson_already_completed = True
+    engine = _engine(persistence)
+    socket, user = await _start(engine)
+
+    await _answer(engine, user, socket, correct=False)
+    await _answer(engine, user, socket, correct=True)
+    await _settle()
+
+    finished = socket.first(ServerEvent.BATTLE_FINISHED)
+    assert finished is not None
+    assert finished["remediation"] is None
+    assert persistence.completed == [(user.id, LESSON)]
+
+
+async def test_a_question_missed_twice_is_handed_over_once() -> None:
+    persistence = FakePersistence(question_count=1, monster=_monster(max_hp=500))
+    engine = _engine(persistence)
+    socket, user = await _start(engine)
+
+    await _answer(engine, user, socket, correct=False)
+    await _answer(engine, user, socket, correct=False)
+    await engine.leave_battle(user.id)
+    await _settle()
+
+    [(wrong_ids, won)] = persistence.mistakes
+    assert wrong_ids == ["q0"]
+    assert won is False
+    assert persistence.completed == []
 
 
 async def test_the_finish_names_the_daily_quests_the_battle_finished() -> None:

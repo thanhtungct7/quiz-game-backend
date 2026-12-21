@@ -204,6 +204,18 @@ class ChallengeLockedByExamError(ApplicationError):
     Benchmark Exam paper -- checking it would reveal the answer."""
 
 
+class RemediationNotFoundError(ApplicationError):
+    """Raised when a lesson has no open remediation gate for the caller."""
+
+
+class ChallengeNotInRemediationError(ApplicationError):
+    """Raised when an answer names a question that is not in the caller's gate."""
+
+
+class MistakeNotFoundError(ApplicationError):
+    """Raised when a review answer names a question that is not in the notebook."""
+
+
 class AiUnavailableError(ApplicationError):
     """Raised when the AI provider is not configured, or failed after its retry."""
 

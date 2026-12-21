@@ -40,6 +40,7 @@ from app.repository.notification.notification_dispatch_repository import (
 from app.repository.profile.profile_stats_repository import ProfileStatsRepository
 from app.repository.progress.user_progress_repository import UserProgressRepository
 from app.repository.pve.lesson_battle_repository import LessonBattleRepository
+from app.repository.review.review_repository import ReviewRepository
 from app.services.ai.llm_client import get_llm_client
 from app.services.auth.auth_service import AuthService
 from app.services.auth.avatar_storage import (
@@ -64,6 +65,7 @@ from app.services.notification.push_sender import get_push_sender
 from app.services.profile.profile_service import ProfileService
 from app.services.progress.progress_service import ProgressService
 from app.services.pve.battle_service import BattleService
+from app.services.review.review_service import ReviewService
 
 bearer_scheme = HTTPBearer(auto_error=False)
 DatabaseSession = Annotated[AsyncSession, Depends(get_db)]
@@ -307,6 +309,20 @@ def get_benchmark_exam_service(db: DatabaseSession) -> BenchmarkExamService:
     )
 
 
+def get_review_service(db: DatabaseSession) -> ReviewService:
+    """Shares one session with the progress service it completes lessons
+    through, so closing a gate and completing its lesson is one commit."""
+    progress = get_progress_service(db)
+    exams = get_benchmark_exam_service(db)
+    return ReviewService(
+        review=ReviewRepository(db),
+        challenges=ChallengeRepository(db),
+        progress=UserProgressRepository(db),
+        complete_lesson=progress.mark_lesson_completed,
+        locked_ids=exams.locked_challenge_ids,
+    )
+
+
 def get_conversation_service(db: DatabaseSession) -> ConversationService:
     return ConversationService(
         conversations=ConversationRepository(db),
@@ -347,6 +363,7 @@ ProfileServiceDependency = Annotated[ProfileService, Depends(get_profile_service
 NotificationServiceDependency = Annotated[
     NotificationService, Depends(get_notification_service)
 ]
+ReviewServiceDependency = Annotated[ReviewService, Depends(get_review_service)]
 ConversationServiceDependency = Annotated[
     ConversationService, Depends(get_conversation_service)
 ]

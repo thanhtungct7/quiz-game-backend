@@ -27,6 +27,8 @@ không thể tự sửa điểm hay phần thưởng.
   trang phục, rương thưởng, năng lượng và chuỗi ngày học (streak).
 - **Bài thi sát hạch (Benchmark)**: chặn cấp độ ở các mốc CEFR, phải thi đạt 80% mới lên tiếp.
 - **Nhiệm vụ ngày** và rương mốc điểm, thành tựu.
+- **Sửa lỗi & ôn tập**: thắng trận mà còn câu sai thì phải làm lại đúng hết mới qua bài; mọi câu sai
+  vào *Sổ lỗi sai* và quay lại theo lịch ôn ngắt quãng 1 → 3 → 7 → 14 → 30 ngày.
 - **Luyện hội thoại với AI** theo tình huống thực tế (gọi đồ, hỏi đường, phỏng vấn…) qua
   DeepSeek, kèm nhận xét sau buổi nói.
 - **Thông báo đẩy** qua Firebase Cloud Messaging (nhắc giữ streak, nhắc nhiệm vụ 21:30).
@@ -129,6 +131,7 @@ Các nhóm API chính (tiền tố `/api/v1`):
 | Nhân vật | `/game` | Cấp độ, lớp, kỹ năng, loadout, trang bị, cửa hàng, mùa giải, bài thi sát hạch |
 | Nhiệm vụ | `/quests` | Nhiệm vụ ngày, nhận thưởng và rương mốc |
 | Đánh quái | `/battles` | Danh sách quái, quái canh bài học, lịch sử, WebSocket `/battles/ws` |
+| Ôn tập | `/review` | Cổng sửa lỗi sau trận, sổ lỗi sai, phiên ôn tập ngắt quãng (Leitner) |
 | Hội thoại AI | `/conversations` | Tình huống, phiên hội thoại, kết thúc và nhận xét |
 | Thông báo | `/notifications` | Đăng ký / huỷ token FCM của thiết bị |
 | Quản trị | `/admin/...` | CRUD ngân hàng câu hỏi (chỉ admin) |

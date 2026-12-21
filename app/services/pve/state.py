@@ -117,6 +117,11 @@ class LiveBattle:
     best_combo: int = 0
     correct_count: int = 0
     answers_given: int = 0
+    # Every distinct question answered wrong, in the order it was first missed
+    # -- recycled showings included. Written down once, when the battle
+    # settles: a won battle with any of these does not complete its lesson
+    # until each has been answered right (see `ReviewService.settle_battle`).
+    wrong_ids: list[str] = field(default_factory=list)
     # A battle where the monster never landed a blow is worth a bonus, so it
     # has to be remembered even after a heal puts the health bar back up. In a
     # realtime fight this means never letting a cast finish.
