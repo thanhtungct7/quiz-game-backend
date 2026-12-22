@@ -189,12 +189,15 @@ class ReviewRepository:
         )
         return int(total or 0)
 
-    async def candidates(self, user_id: str, review_keys: list[str]) -> list[Candidate]:
+    async def candidates(
+        self, user_id: str, review_keys: list[str], lesson_id: str | None = None
+    ) -> list[Candidate]:
         """Every question that may be asked about these keys.
 
         A word can be asked in any format. A grammar point only through
         questions of lessons the learner has completed: later lessons on the
-        same point are harder and not learnt yet.
+        same point are harder and not learnt yet. `lesson_id` counts as completed
+        too: the lesson whose mistakes are being fixed.
         """
         if not review_keys:
             return []
@@ -205,7 +208,11 @@ class ReviewRepository:
         )
         statement = select(Challenge.id, Challenge.review_key, Challenge.tags).where(
             Challenge.review_key.in_(review_keys),
-            or_(Challenge.review_key.not_like(f"{GRAMMAR_PREFIX}%"), completed),
+            or_(
+                Challenge.review_key.not_like(f"{GRAMMAR_PREFIX}%"),
+                completed,
+                Challenge.lesson_id == lesson_id,
+            ),
         )
         result = await self.db.execute(statement)
         return [

@@ -19,6 +19,7 @@ Four jobs:
 Correctness is always decided here with `grade()`, never taken from the client.
 """
 
+import random
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
@@ -61,6 +62,7 @@ from app.services.review import leitner
 from app.services.review.review_keys import (
     Candidate,
     ReviewKind,
+    choose_retry,
     is_grammar,
     kind_of,
     pick,
@@ -244,6 +246,9 @@ class ReviewService:
             gate = await self.review.get_open_remediation(user_id, lesson_id)
             if missed:
                 gate = self._open_or_grow(gate, user_id, lesson_id, battle_id, missed)
+                await self._ask_differently(
+                    gate, [i for i in gate.items if i.asked_challenge_id is None]
+                )
         if already_completed or (won and gate is None):
             await self._learn(user_id, lesson_id, {c.id for c in missed})
         await self.review.commit()
@@ -281,6 +286,46 @@ class ReviewService:
             position += 1
         return gate
 
+    async def _ask_differently(
+        self, gate: LessonRemediation, items: Sequence[LessonRemediationItem]
+    ) -> None:
+        """Choose the next question for each of these unfixed items."""
+        missed = {
+            c.id: c for c in await self.challenges.list_by_ids([i.challenge_id for i in items])
+        }
+        keys = {c.review_key for c in missed.values() if c.review_key is not None}
+        candidates: dict[str, list[Candidate]] = {}
+        for candidate in await self.review.candidates(gate.user_id, sorted(keys), gate.lesson_id):
+            candidates.setdefault(candidate.review_key, []).append(candidate)
+        locked = await self.locked_ids(gate.user_id)
+        for item in items:
+            challenge = missed.get(item.challenge_id)
+            if item.cleared or challenge is None or challenge.review_key is None:
+                continue
+            others = {i.asked_id for i in gate.items if i is not item and not i.cleared}
+            item.asked_challenge_id = choose_retry(
+                candidates.get(challenge.review_key, []),
+                item.challenge_id,
+                item.asked_challenge_id,
+                locked | others,
+            )
+
+    async def _gate_items(
+        self, items: Sequence[LessonRemediationItem]
+    ) -> list[RemediationItemRead]:
+        found = {c.id: c for c in await self.challenges.list_by_ids([i.asked_id for i in items])}
+        # Shuffled on every read: the place of an option must not be the answer.
+        rng = random.Random()  # noqa: S311 -- laying out options
+        return [
+            RemediationItemRead(
+                challenge=to_public_challenge(found[item.asked_id], rng),
+                cleared=item.cleared,
+                attempts=item.attempts,
+            )
+            for item in items
+            if item.asked_id in found
+        ]
+
     # --- the gate ---------------------------------------------------------------
 
     async def list_open_remediations(self, user_id: str) -> list[RemediationBrief]:
@@ -294,25 +339,22 @@ class ReviewService:
             await self._complete_gate(gate)
             return RemediationRead(**_brief(gate).model_dump(), items=[])
         locked = await self.locked_ids(user_id)
-        challenges = {
-            c.id: c for c in await self.challenges.list_by_ids([i.challenge_id for i in gate.items])
-        }
-        items = [
-            RemediationItemRead(
-                challenge=to_public_challenge(challenges[item.challenge_id]),
-                cleared=item.cleared,
-                attempts=item.attempts,
-            )
-            for item in gate.items
-            if item.challenge_id in challenges and item.challenge_id not in locked
-        ]
+        items = await self._gate_items([i for i in gate.items if i.asked_id not in locked])
         return RemediationRead(**_brief(gate).model_dump(), items=items)
 
     async def answer_remediation(
         self, user_id: str, lesson_id: str, answer: ReviewAnswerRequest
     ) -> RemediationAnswerResult:
         gate = await self._open_gate(user_id, lesson_id)
-        item = next((i for i in gate.items if i.challenge_id == answer.challenge_id), None)
+        # A fixed item may have been asked the question an open one asks now.
+        item = next(
+            (
+                i
+                for i in sorted(gate.items, key=lambda i: i.cleared)
+                if i.asked_id == answer.challenge_id
+            ),
+            None,
+        )
         if item is None:
             raise ChallengeNotInRemediationError(answer.challenge_id)
         challenge = await self._unlocked_challenge(user_id, answer.challenge_id)
@@ -320,11 +362,15 @@ class ReviewService:
 
         now = self.clock()
         item.attempts += 1
+        retry: RemediationItemRead | None = None
         if graded.correct and not item.cleared:
             item.cleared = True
             item.cleared_at = now
         elif not graded.correct:
             await self._record_wrong(user_id, [challenge], now)
+            if not item.cleared:
+                await self._ask_differently(gate, [item])
+                retry = next(iter(await self._gate_items([item])), None)
 
         remaining = _remaining(gate)
         if remaining == 0:
@@ -338,6 +384,7 @@ class ReviewService:
             explanation=challenge.explanation,
             remaining=remaining,
             completed=remaining == 0,
+            retry=retry,
         )
 
     async def _open_gate(self, user_id: str, lesson_id: str) -> LessonRemediation:
@@ -543,7 +590,9 @@ class ReviewStore(Protocol):
         self, user_id: str, now: datetime, *, limit: int
     ) -> list[ReviewItem]: ...
     async def count_due_items(self, user_id: str, now: datetime) -> int: ...
-    async def candidates(self, user_id: str, review_keys: list[str]) -> list[Candidate]: ...
+    async def candidates(
+        self, user_id: str, review_keys: list[str], lesson_id: str | None = None
+    ) -> list[Candidate]: ...
     async def list_mistakes_about(
         self, user_id: str, review_keys: list[str]
     ) -> list[tuple[UserMistake, str]]: ...

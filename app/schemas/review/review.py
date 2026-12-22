@@ -28,6 +28,7 @@ class RemediationBrief(BaseModel):
 
 
 class RemediationItemRead(BaseModel):
+    # Not always the question that was missed: see LessonRemediationItem.
     challenge: ChallengePublicRead
     cleared: bool
     attempts: int
@@ -44,6 +45,8 @@ class RemediationAnswerResult(BaseModel):
     explanation: str | None
     remaining: int
     completed: bool
+    # After a wrong answer: what to ask in its place, once the others are done.
+    retry: RemediationItemRead | None = None
 
 
 # --- notebook -----------------------------------------------------------------

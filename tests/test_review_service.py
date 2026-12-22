@@ -28,6 +28,7 @@ from app.services.game.daily_quests import QuestEvent
 from app.services.review.review_keys import (
     Candidate,
     ReviewKind,
+    choose_retry,
     pick,
 )
 from app.services.review.review_service import ReviewService
@@ -132,7 +133,9 @@ class FakeStore:
     async def count_due_items(self, user_id: str, now: datetime) -> int:
         return len(await self.list_due_items(user_id, now, limit=1000))
 
-    async def candidates(self, user_id: str, review_keys: list[str]) -> list[Candidate]:
+    async def candidates(
+        self, user_id: str, review_keys: list[str], lesson_id: str | None = None
+    ) -> list[Candidate]:
         return [
             Candidate(c, k, False)
             for c, k in self.keys.items()
@@ -556,7 +559,7 @@ async def test_what_was_missed_comes_back_sooner_once_the_gate_is_passed() -> No
     harness = Harness(list(WORDS), keys=WORDS)
     await harness.service.settle_battle(USER, LESSON, "b", ["w1-pic"], won=True)
     assert harness.store.items == []
-    await harness.service.answer_remediation(USER, LESSON, _right("w1-pic"))
+    await harness.service.answer_remediation(USER, LESSON, _right("w1-def"))
     assert _items(harness) == {
         "word:1": (1, _morning(NOW, 1)),
         "word:2": (2, _morning(NOW, 3)),
@@ -566,7 +569,7 @@ async def test_what_was_missed_comes_back_sooner_once_the_gate_is_passed() -> No
 async def test_a_word_is_asked_another_way_and_only_once() -> None:
     harness = Harness(list(WORDS), keys=WORDS)
     await harness.service.settle_battle(USER, LESSON, "b", ["w1-pic"], won=True)
-    await harness.service.answer_remediation(USER, LESSON, _right("w1-pic"))
+    await harness.service.answer_remediation(USER, LESSON, _right("w1-def"))
     harness.now = NOW + timedelta(days=1)
 
     session = await harness.service.due_session(USER)
@@ -606,7 +609,7 @@ async def test_a_learnt_word_met_again_keeps_its_schedule() -> None:
 async def test_a_grammar_mistake_and_its_point_are_reviewed_separately() -> None:
     harness = Harness(list(GRAMMAR), keys=GRAMMAR)
     await harness.service.settle_battle(USER, LESSON, "b", ["g1"], won=True)
-    await harness.service.answer_remediation(USER, LESSON, _right("g1"))
+    await harness.service.answer_remediation(USER, LESSON, _right("g2"))
     harness.now = NOW + timedelta(days=1)
 
     session = await harness.service.due_session(USER)
@@ -649,8 +652,55 @@ async def test_only_what_was_due_counts_toward_the_review_quest() -> None:
 async def test_reviewing_grammar_is_logged_but_fixing_it_after_a_battle_is_not() -> None:
     harness = Harness(list(GRAMMAR), keys=GRAMMAR)
     await harness.service.settle_battle(USER, LESSON, "b", ["g1"], won=True)
-    await harness.service.answer_remediation(USER, LESSON, _right("g1"))
+    await harness.service.answer_remediation(USER, LESSON, _right("g2"))
     assert harness.store.grammar == []
     answer = _wrong("g2").model_copy(update={"review_key": "grammar:can"})
     await harness.service.answer_review(USER, answer)
     assert harness.store.grammar == [("g2", False)]
+
+
+def test_a_missed_question_is_not_asked_again_while_there_is_another() -> None:
+    pool = [Candidate(c, "grammar:can", False) for c in "abc"]
+    assert choose_retry(pool, "a", None, set()) == "b"
+    # Wrong again: neither the missed one nor the one just answered.
+    assert choose_retry(pool, "a", "b", set()) == "c"
+    # The others are asked for other mistakes, so the missed one it is.
+    assert choose_retry(pool, "a", None, {"b", "c"}) == "a"
+    assert choose_retry([], "a", None, set()) == "a"
+
+
+@pytest.mark.asyncio
+async def test_the_gate_asks_another_question_about_the_same_grammar_point() -> None:
+    keys = dict.fromkeys(["g1", "g2", "g3", "g4"], "grammar:can")
+    h = Harness(list(keys), keys=keys)
+    await h.service.settle_battle(USER, LESSON, "b1", ["g1", "g2"], won=True)
+
+    gate = await h.service.get_remediation(USER, LESSON)
+    asked = [i.challenge.id for i in gate.items]
+    assert len(set(asked)) == 2
+    assert asked[0] != "g1"
+    assert asked[1] != "g2"
+
+    result = await h.service.answer_remediation(USER, LESSON, _wrong(asked[0]))
+    assert result.remaining == 2
+    assert result.retry is not None
+    assert result.retry.challenge.id not in asked
+    # The question whose answer was just shown no longer counts.
+    with pytest.raises(ChallengeNotInRemediationError):
+        await h.service.answer_remediation(USER, LESSON, _right(asked[0]))
+
+    await h.service.answer_remediation(USER, LESSON, _right(asked[1]))
+    done = await h.service.answer_remediation(USER, LESSON, _right(result.retry.challenge.id))
+    assert done.completed
+    assert h.completed == [(USER, LESSON)]
+
+
+@pytest.mark.asyncio
+async def test_a_question_with_no_other_comes_back_in_a_new_order() -> None:
+    h = Harness(["q1"])
+    await h.service.settle_battle(USER, LESSON, "b1", ["q1"], won=True)
+    orders = set()
+    for _ in range(40):
+        [item] = (await h.service.get_remediation(USER, LESSON)).items
+        orders.add(tuple(o.id for o in item.challenge.options))
+    assert len(orders) == 2

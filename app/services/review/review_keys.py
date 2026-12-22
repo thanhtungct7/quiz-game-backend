@@ -50,3 +50,15 @@ def pick(
     if not ids:
         return None
     return next((cid for cid in ids if last_challenge_id and cid > last_challenge_id), ids[0])
+
+
+def choose_retry(
+    candidates: Sequence[Candidate], missed_id: str, asked_id: str | None, taken: set[str]
+) -> str:
+    """What to ask about a missed question, given what was `asked` last.
+
+    The learner has seen the answers to both, so either comes back only when
+    there is nothing else to ask.
+    """
+    seen = {missed_id, asked_id or missed_id}
+    return pick([c for c in candidates if c.challenge_id not in seen], asked_id, taken) or missed_id

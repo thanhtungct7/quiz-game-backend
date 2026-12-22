@@ -80,7 +80,11 @@ class LessonRemediation(Base):
 
 
 class LessonRemediationItem(Base):
-    """One missed question inside a gate. Cleared by a single right answer."""
+    """One missed question inside a gate. Cleared by a single right answer.
+
+    The learner has just been shown the answer to the missed question, so what
+    is asked is, where there is one, another question about the same thing.
+    """
 
     __tablename__ = "lesson_remediation_items"
     __table_args__ = (
@@ -96,6 +100,15 @@ class LessonRemediationItem(Base):
     challenge_id: Mapped[str] = mapped_column(
         ForeignKey("challenges.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    # None asks the missed question itself.
+    asked_challenge_id: Mapped[str | None] = mapped_column(
+        ForeignKey(
+            "challenges.id",
+            ondelete="SET NULL",
+            name="fk_lesson_remediation_items_asked_challenge_id",
+        ),
+        nullable=True,
+    )
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     cleared: Mapped[bool] = mapped_column(
@@ -106,3 +119,7 @@ class LessonRemediationItem(Base):
     remediation: Mapped[LessonRemediation] = relationship(
         "LessonRemediation", back_populates="items"
     )
+
+    @property
+    def asked_id(self) -> str:
+        return self.asked_challenge_id or self.challenge_id
