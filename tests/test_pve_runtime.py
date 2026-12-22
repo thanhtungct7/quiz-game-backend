@@ -203,6 +203,7 @@ class FakePersistence:
         # The misses each settled battle handed over, and whether it was won.
         self.mistakes: list[tuple[list[str], bool]] = []
         self.lesson_already_completed = False
+        self.settle_failures = 0
         # Daily quests the battle "finished", and when the engine asked.
         self.quests_done: list[CompletedQuest] = []
         self.quest_reads: list[tuple[str, datetime]] = []
@@ -273,6 +274,9 @@ class FakePersistence:
         """Gates a first win that missed anything, as `ReviewService` does --
         unless the test says the lesson was cleared before this battle."""
         await asyncio.sleep(0)
+        if self.settle_failures > 0:
+            self.settle_failures -= 1
+            raise RuntimeError("the database went away")
         self.mistakes.append((list(battle.wrong_ids), won))
         if not won or not battle.wrong_ids or self.lesson_already_completed:
             return None
@@ -687,6 +691,24 @@ async def test_a_clean_win_finishes_the_lesson_with_no_remediation() -> None:
     assert finished["remediation"] is None
     assert persistence.completed == [(user.id, LESSON)]
     assert persistence.mistakes == [([], True)]
+
+
+@pytest.mark.parametrize("failures", [1, 99])
+async def test_a_lesson_is_never_finished_over_unrecorded_mistakes(failures: int) -> None:
+    """One failed write is retried; when none succeeds the win still pays and
+    the result still arrives, but the lesson stays unfinished."""
+    persistence = FakePersistence(monster=_monster(max_hp=20))
+    persistence.settle_failures = failures
+    engine = _engine(persistence)
+    socket, user = await _start(engine)
+
+    await _answer(engine, user, socket, correct=True)
+    await _settle()
+
+    finished = socket.first(ServerEvent.BATTLE_FINISHED)
+    assert finished is not None
+    assert finished["outcome"] == BattleStatus.WON.value
+    assert persistence.completed == ([(user.id, LESSON)] if failures == 1 else [])
 
 
 async def test_a_replayed_lesson_is_never_gated_again() -> None:

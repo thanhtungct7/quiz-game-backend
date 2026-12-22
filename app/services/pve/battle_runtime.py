@@ -103,6 +103,9 @@ from app.services.pve.registry import BattleRegistry
 from app.services.pve.registry import registry as default_registry
 from app.services.pve.state import LiveBattle, MonsterState, SubmittedAnswer
 
+# Writing a battle's mistakes decides whether its lesson completes.
+SETTLE_ATTEMPTS = 3
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["BATTLE_TTL_SECONDS", "BattleEngine", "engine"]
@@ -709,14 +712,14 @@ class BattleEngine:
         # Every miss goes into the notebook, won or lost. A win with misses
         # does not finish the lesson: it opens a remediation gate, and the
         # lesson completes once each missed question has been answered right.
-        remediation = None
+        remediation, settled = None, False
         if battle.persisted:
-            remediation = await self._settle_mistakes(battle, status)
+            remediation, settled = await self._settle_mistakes(battle, status)
         # Winning the gate cleanly is what finishes the lesson on the path.
         # Shielded for the same reason the payout is: the socket tearing down is
         # often what runs this, and a half-applied completion is a lesson the
         # player cleared and cannot leave.
-        if battle.persisted and status is BattleStatus.WON and remediation is None:
+        if settled and status is BattleStatus.WON and remediation is None:
             await asyncio.shield(
                 self.persistence.complete_lesson(battle.user_id, battle.lesson_id)
             )
@@ -756,20 +759,28 @@ class BattleEngine:
 
     async def _settle_mistakes(
         self, battle: LiveBattle, status: BattleStatus
-    ) -> RemediationBrief | None:
-        """The gate the lesson now stands behind, or None.
+    ) -> tuple[RemediationBrief | None, bool]:
+        """The gate the lesson now stands behind, and whether that is known.
 
         A failure here must not cost the player their result screen, but it
-        must not hand them a lesson they have not earned either: a win whose
-        misses could not be written is gated on whatever is already stored,
-        which for a first win means completing as before.
+        must not hand them a lesson they have not earned either. The write is
+        one transaction, so it is tried again; if it still fails the lesson is
+        left unfinished, to be won again, rather than completed over mistakes
+        nobody recorded.
         """
         won = status is BattleStatus.WON
-        try:
-            return await asyncio.shield(self.persistence.settle_mistakes(battle, won=won))
-        except Exception:  # noqa: BLE001 -- see above
-            logger.exception("Could not settle the mistakes of battle %s", battle.battle_id)
-            return None
+        for attempt in range(1, SETTLE_ATTEMPTS + 1):
+            try:
+                gate = await asyncio.shield(self.persistence.settle_mistakes(battle, won=won))
+            except Exception:  # noqa: BLE001 -- see above
+                logger.exception(
+                    "Could not settle the mistakes of battle %s (attempt %d)",
+                    battle.battle_id,
+                    attempt,
+                )
+            else:
+                return gate, True
+        return None, False
 
     async def _drain_grading(self, battle: LiveBattle) -> None:
         """Let the study path finish writing before progress is read back."""
