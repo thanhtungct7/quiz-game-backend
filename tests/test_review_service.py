@@ -26,8 +26,10 @@ from app.models.review.user_mistake import UserMistake
 from app.schemas.review.review import MistakeFilter, ReviewAnswerRequest
 from app.services.game.daily_quests import QuestEvent
 from app.services.review.review_keys import (
+    AskAs,
     Candidate,
     ReviewKind,
+    choose_question,
     choose_retry,
     pick,
 )
@@ -105,6 +107,7 @@ class FakeStore:
         self.gates: list[LessonRemediation] = []
         self.commits = 0
         self.grammar: list[tuple[str, bool]] = []
+        self.pictures: set[str] = set()
 
     async def commit(self) -> None:
         self.commits += 1
@@ -137,7 +140,7 @@ class FakeStore:
         self, user_id: str, review_keys: list[str], lesson_id: str | None = None
     ) -> list[Candidate]:
         return [
-            Candidate(c, k, False)
+            Candidate(c, k, False, c in self.pictures)
             for c, k in self.keys.items()
             if k in review_keys
         ]
@@ -657,6 +660,40 @@ async def test_reviewing_grammar_is_logged_but_fixing_it_after_a_battle_is_not()
     answer = _wrong("g2").model_copy(update={"review_key": "grammar:can"})
     await harness.service.answer_review(USER, answer)
     assert harness.store.grammar == [("g2", False)]
+
+
+def test_a_word_is_recognised_then_heard() -> None:
+    pool = [Candidate("ex", "word:1", False), Candidate("pic", "word:1", False, is_picture=True)]
+    asked = [choose_question(pool, box, None, set()) for box in range(1, 4)]
+    assert asked == [("ex", AskAs.CHOICE), ("ex", AskAs.CHOICE), ("pic", AskAs.LISTEN)]
+    # The one it needs is on an open exam paper: any other question will do.
+    assert choose_question(pool, 3, None, {"pic"}) == ("ex", AskAs.CHOICE)
+    grammar = [Candidate(c, "grammar:can", False) for c in "abc"]
+    assert choose_question(grammar, 3, None, set()) == ("a", AskAs.CHOICE)
+
+
+async def _word_in_box(box: int) -> Harness:
+    h = Harness(["pic", "def"], keys={"pic": "word:1", "def": "word:1"})
+    h.store.pictures.add("pic")
+    h.store.items.append(
+        ReviewItem(
+            user_id=USER,
+            review_key="word:1",
+            box=box,
+            due_at=NOW,
+            mastered=False,
+            correct_count=0,
+            wrong_count=0,
+        )
+    )
+    return h
+
+
+@pytest.mark.asyncio
+async def test_a_heard_word_is_sent_to_be_spoken() -> None:
+    h = await _word_in_box(3)
+    [item] = (await h.service.due_session(USER)).items
+    assert (item.challenge.id, item.ask_as, item.spoken) == ("pic", AskAs.LISTEN, "A")
 
 
 def test_a_missed_question_is_not_asked_again_while_there_is_another() -> None:

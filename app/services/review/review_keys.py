@@ -11,6 +11,7 @@ from enum import StrEnum
 
 GRAMMAR_PREFIX = "grammar:"
 JUDGEMENT_TAG = "true_false"
+PICTURE_TAG = "picture"
 
 
 class ReviewKind(StrEnum):
@@ -29,6 +30,19 @@ def is_grammar(review_key: str | None) -> bool:
     return review_key is not None and review_key.startswith(GRAMMAR_PREFIX)
 
 
+class AskAs(StrEnum):
+    """How a session puts a question to the learner."""
+
+    CHOICE = "CHOICE"
+    # The word is heard, not shown, and its picture is chosen.
+    LISTEN = "LISTEN"
+
+
+# An item gets harder to answer as it is remembered better: recognised at first,
+# then (words only) heard.
+LISTEN_BOX = 3
+
+
 @dataclass(frozen=True)
 class Candidate:
     """A question that could be asked for a review key."""
@@ -37,6 +51,8 @@ class Candidate:
     review_key: str
     # True/false is half luck, so it is only asked when nothing else can be.
     is_judgement: bool
+    # A word to match with its picture.
+    is_picture: bool = False
 
 
 def pick(
@@ -62,3 +78,15 @@ def choose_retry(
     """
     seen = {missed_id, asked_id or missed_id}
     return pick([c for c in candidates if c.challenge_id not in seen], asked_id, taken) or missed_id
+
+
+def choose_question(
+    candidates: Sequence[Candidate], box: int, last_challenge_id: str | None, taken: set[str]
+) -> tuple[str, AskAs] | None:
+    """The question to ask about an item in `box`, and how to ask it."""
+    if box == LISTEN_BOX:
+        heard = pick([c for c in candidates if c.is_picture], last_challenge_id, taken)
+        if heard is not None:
+            return heard, AskAs.LISTEN
+    picked = pick(candidates, last_challenge_id, taken)
+    return None if picked is None else (picked, AskAs.CHOICE)

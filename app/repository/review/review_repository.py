@@ -16,7 +16,12 @@ from app.models.review.lesson_remediation import (
 )
 from app.models.review.review_item import ReviewItem
 from app.models.review.user_mistake import UserMistake
-from app.services.review.review_keys import GRAMMAR_PREFIX, JUDGEMENT_TAG, Candidate
+from app.services.review.review_keys import (
+    GRAMMAR_PREFIX,
+    JUDGEMENT_TAG,
+    PICTURE_TAG,
+    Candidate,
+)
 
 
 def _reviewed_as_an_item() -> ColumnElement[bool]:
@@ -216,7 +221,12 @@ class ReviewRepository:
         )
         result = await self.db.execute(statement)
         return [
-            Candidate(challenge_id, key, is_judgement=JUDGEMENT_TAG in (tags or []))
+            Candidate(
+                challenge_id,
+                key,
+                is_judgement=JUDGEMENT_TAG in (tags or []),
+                is_picture=PICTURE_TAG in (tags or []),
+            )
             for challenge_id, key, tags in result.all()
         ]
 

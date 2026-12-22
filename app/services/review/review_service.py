@@ -13,7 +13,7 @@ Four jobs:
   point it taught into `review_items`, missed or not.
 * **The review.** Items and mistakes are both Leitner queues (`leitner.py`),
   served as one session. An item is asked through a different question each
-  time (`review_keys.pick`). Once a word or phrase is an item it alone decides
+  time (`review_keys.choose_question`). Once a word or phrase is an item it alone decides
   when that word returns, and its notebook entries follow it.
 
 Correctness is always decided here with `grade()`, never taken from the client.
@@ -60,12 +60,13 @@ from app.services.game.daily_quest_service import DailyQuestTracker
 from app.services.game.daily_quests import QuestEvent
 from app.services.review import leitner
 from app.services.review.review_keys import (
+    AskAs,
     Candidate,
     ReviewKind,
+    choose_question,
     choose_retry,
     is_grammar,
     kind_of,
-    pick,
 )
 
 SESSION_DEFAULT = 20
@@ -463,23 +464,25 @@ class ReviewService:
         ):
             candidates.setdefault(candidate.review_key, []).append(candidate)
         taken = locked | {row.challenge_id for row in queue if isinstance(row, UserMistake)}
-        chosen: list[tuple[str, UserMistake | ReviewItem]] = []
+        chosen: list[tuple[str, UserMistake | ReviewItem, AskAs]] = []
         for row in queue:
             if isinstance(row, UserMistake):
-                chosen.append((row.challenge_id, row))
+                chosen.append((row.challenge_id, row, AskAs.CHOICE))
                 continue
-            picked = pick(candidates.get(row.review_key, []), row.last_challenge_id, taken)
+            picked = choose_question(
+                candidates.get(row.review_key, []), row.box, row.last_challenge_id, taken
+            )
             if picked is not None:
-                chosen.append((picked, row))
+                chosen.append((picked[0], row, picked[1]))
 
         challenges = {
-            c.id: c for c in await self.challenges.list_by_ids([cid for cid, _ in chosen])
+            c.id: c for c in await self.challenges.list_by_ids([cid for cid, _, _ in chosen])
         }
         return ReviewSession(
             due_count=due + await self.review.count_due_items(user_id, now),
             items=[
-                _session_item(challenges[challenge_id], row)
-                for challenge_id, row in chosen
+                _session_item(challenges[challenge_id], row, ask_as)
+                for challenge_id, row, ask_as in chosen
                 if challenge_id in challenges
             ],
         )
@@ -621,13 +624,20 @@ def _reschedule(item: ReviewItem, schedule: leitner.Schedule, now: datetime) -> 
     item.last_reviewed_at = now
 
 
-def _session_item(challenge: Challenge, row: UserMistake | ReviewItem) -> ReviewSessionItem:
+def _session_item(
+    challenge: Challenge,
+    row: UserMistake | ReviewItem,
+    ask_as: AskAs,
+) -> ReviewSessionItem:
     key = row.review_key if isinstance(row, ReviewItem) else None
+    word = next((option.text for option in challenge.options if option.correct), "")
     return ReviewSessionItem(
         challenge=to_public_challenge(challenge),
         box=row.box,
         kind=ReviewKind.MISTAKE if key is None else kind_of(key),
         review_key=key,
+        ask_as=ask_as,
+        spoken=word if ask_as is AskAs.LISTEN else None,
     )
 
 

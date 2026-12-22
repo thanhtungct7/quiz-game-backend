@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.models.content.challenge import ChallengeType
 from app.schemas.content.course_content import ChallengePublicRead
-from app.services.review.review_keys import ReviewKind
+from app.services.review.review_keys import AskAs, ReviewKind
 
 
 class ReviewAnswerRequest(BaseModel):
@@ -103,6 +103,11 @@ class ReviewSessionItem(BaseModel):
     box: int
     kind: ReviewKind = ReviewKind.MISTAKE
     review_key: str | None = None
+    # The challenge can always be answered as the choice it is stored as, which
+    # is what a client that does not know `ask_as` does.
+    ask_as: AskAs = AskAs.CHOICE
+    # The word to say aloud, for LISTEN only.
+    spoken: str | None = None
 
 
 class ReviewSession(BaseModel):
