@@ -2,15 +2,19 @@ from datetime import UTC, date, datetime, timedelta
 
 from app.services.notification.messages import (
     QUEST_CHANNEL,
+    REVIEW_CHANNEL,
     ROUTE_LEADERBOARD,
     ROUTE_LEARN,
     ROUTE_QUESTS,
+    ROUTE_REVIEW,
     SEASON_CHANNEL,
     STREAK_CHANNEL,
     is_quest_reminder_due,
+    is_review_reminder_due,
     is_season_announcement_due,
     is_streak_reminder_due,
     quest_reminder,
+    review_reminder,
     season_started,
     streak_reminder,
 )
@@ -95,3 +99,19 @@ def test_otherwise_the_quest_reminder_counts_the_quests_left() -> None:
 
     assert "2 nhiệm vụ" in message.body
     assert message.data == {"route": ROUTE_QUESTS}
+
+
+def test_the_review_reminder_runs_from_midday_until_the_evening_reminders() -> None:
+    # 12:00 in Vietnam is 05:00 UTC, 20:00 is 13:00 UTC.
+    assert not is_review_reminder_due(_utc(4, 59), 12, 20)
+    assert is_review_reminder_due(_utc(5, 0), 12, 20)
+    assert is_review_reminder_due(_utc(12, 59), 12, 20)
+    assert not is_review_reminder_due(_utc(13, 0), 12, 20)
+
+
+def test_the_review_reminder_opens_the_review_session() -> None:
+    message = review_reminder(12)
+
+    assert "12 câu" in message.body
+    assert message.channel_id == REVIEW_CHANNEL
+    assert message.data == {"route": ROUTE_REVIEW}

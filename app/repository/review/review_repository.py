@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, exists, func, or_, select
+from sqlalchemy import ColumnElement, Subquery, exists, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -29,6 +29,22 @@ def _reviewed_as_an_item() -> ColumnElement[bool]:
         ReviewItem.user_id == UserMistake.user_id,
         ReviewItem.review_key == Challenge.review_key,
         Challenge.review_key.not_like(f"{GRAMMAR_PREFIX}%"),
+    )
+
+
+def due_by_user(now: datetime) -> Subquery:
+    """(user_id, due): everybody's due mistakes and items, counted as one."""
+    mistakes = select(UserMistake.user_id).where(
+        UserMistake.mastered.is_(False), UserMistake.due_at <= now, ~_reviewed_as_an_item()
+    )
+    items = select(ReviewItem.user_id).where(
+        ReviewItem.mastered.is_(False), ReviewItem.due_at <= now
+    )
+    due = union_all(mistakes, items).subquery()
+    return (
+        select(due.c.user_id.label("user_id"), func.count().label("due"))
+        .group_by(due.c.user_id)
+        .subquery()
     )
 
 

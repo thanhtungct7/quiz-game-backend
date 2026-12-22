@@ -28,9 +28,11 @@ from app.services.game.streak import today_in_streak_tz
 from app.services.notification.messages import (
     PushMessage,
     is_quest_reminder_due,
+    is_review_reminder_due,
     is_season_announcement_due,
     is_streak_reminder_due,
     quest_reminder,
+    review_reminder,
     season_started,
     streak_reminder,
 )
@@ -39,6 +41,8 @@ from app.services.notification.push_sender import PushSender
 logger = logging.getLogger(__name__)
 
 RECIPIENTS_PER_SWEEP = 500
+# One or two questions are not worth a buzz; they wait for company.
+MIN_REVIEWS_TO_REMIND = 3
 
 
 class _HasUserId(Protocol):
@@ -112,6 +116,27 @@ class NotificationService:
             return quest_reminder(recipient.quests_left, recipient.chests_ready)
 
         return await self._deliver(recipients, NotificationKind.QUEST_REMINDER, key, compose)
+
+    async def send_review_reminders(
+        self, now: datetime, reminder_hour: int, until_hour: int
+    ) -> int:
+        """Tell everyone with enough reviews due, once a day, around midday."""
+        if not is_review_reminder_due(now, reminder_hour, until_hour):
+            return 0
+        key = today_in_streak_tz(now).isoformat()
+        recipients = await self.tokens.pending_review_recipients(
+            NotificationKind.REVIEW_REMINDER,
+            key,
+            now,
+            minimum=MIN_REVIEWS_TO_REMIND,
+            limit=RECIPIENTS_PER_SWEEP,
+        )
+        return await self._deliver(
+            recipients,
+            NotificationKind.REVIEW_REMINDER,
+            key,
+            lambda recipient: review_reminder(recipient.due),
+        )
 
     async def announce_season(self, season: GameSeason | None, now: datetime) -> int:
         """Tell everyone a new season is open, during the first day it runs."""

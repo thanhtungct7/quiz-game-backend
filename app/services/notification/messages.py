@@ -15,11 +15,13 @@ from app.services.game.streak import STREAK_TZ
 STREAK_CHANNEL = "streak"
 SEASON_CHANNEL = "season"
 QUEST_CHANNEL = "quest"
+REVIEW_CHANNEL = "review"
 
 # Where a tap on the notification lands. The app maps these onto its own screens.
 ROUTE_LEARN = "learn"
 ROUTE_LEADERBOARD = "leaderboard"
 ROUTE_QUESTS = "quests"
+ROUTE_REVIEW = "review"
 
 # A season can roll over at any hour; its announcement waits for the daytime.
 DAYTIME_START_HOUR = 9
@@ -58,6 +60,12 @@ def is_quest_reminder_due(now: datetime, reminder_hour: int, reminder_minute: in
     return (local.hour, local.minute) >= (reminder_hour, reminder_minute)
 
 
+def is_review_reminder_due(now: datetime, reminder_hour: int, until_hour: int) -> bool:
+    """From `reminder_hour`, and over before the evening reminders begin, so a
+    late start never stacks this one on top of them."""
+    return reminder_hour <= local_hour(now) < until_hour
+
+
 def is_season_announcement_due(season_started_at: datetime, now: datetime) -> bool:
     since_start = now - season_started_at
     return (
@@ -94,6 +102,15 @@ def season_started(season_name: str) -> PushMessage:
         body=f"{season_name} đã bắt đầu. Tham gia tranh tài ngay.",
         channel_id=SEASON_CHANNEL,
         route=ROUTE_LEADERBOARD,
+    )
+
+
+def review_reminder(due: int) -> PushMessage:
+    return PushMessage(
+        title="🧠 Đến giờ ôn lại rồi",
+        body=f"{due} câu về từ và ngữ pháp bạn đã học đang chờ ôn, trước khi bạn kịp quên.",
+        channel_id=REVIEW_CHANNEL,
+        route=ROUTE_REVIEW,
     )
 
 

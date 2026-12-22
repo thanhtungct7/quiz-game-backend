@@ -5,7 +5,11 @@ from datetime import UTC, date, datetime, timedelta
 from app.models.game.season import GameSeason
 from app.models.notification.notification_dispatch import NotificationKind
 from app.models.notification.user_device_token import DeviceType
-from app.repository.notification.device_token_repository import QuestRecipient, Recipient
+from app.repository.notification.device_token_repository import (
+    QuestRecipient,
+    Recipient,
+    ReviewRecipient,
+)
 from app.services.notification.messages import ROUTE_LEADERBOARD, PushMessage
 from app.services.notification.notification_service import NotificationService
 
@@ -50,6 +54,7 @@ class FakeTokens:
         # user -> (points, quests left, chests opened) for the quest reminder.
         self.quest_days: dict[str, tuple[int, int, int]] = {}
         self.quest_query: dict[str, object] = {}
+        self.reviews_due: dict[str, int] = {}
 
     def add(
         self, user_id: str, *tokens: str, streak: int = 0, last_active: date | None = None
@@ -112,6 +117,15 @@ class FakeTokens:
             if left > 0 or ready > 0:
                 recipients.append(QuestRecipient(user_id, left, ready))
         return recipients[:limit]
+
+    async def pending_review_recipients(
+        self, kind: str, dedupe_key: str, now: datetime, *, minimum: int, limit: int
+    ) -> list[ReviewRecipient]:
+        return [
+            ReviewRecipient(user_id, due)
+            for user_id, due in sorted(self.reviews_due.items())
+            if due >= minimum and (user_id, kind, dedupe_key) not in self.dispatches.sent
+        ][:limit]
 
     async def active_tokens_by_user(self, user_ids: list[str]) -> dict[str, list[str]]:
         tokens: dict[str, list[str]] = {}
@@ -272,6 +286,23 @@ async def test_the_quest_reminder_skips_learners_the_streak_reminder_is_for() ->
     sent = await service.send_quest_reminders(QUEST_EVENING, 21, 30)
 
     assert sent == 0
+
+
+async def test_learners_with_enough_to_review_are_told_once_at_midday() -> None:
+    service, tokens, _, sender = _setup()
+    tokens.add("many", "m1")
+    tokens.add("few", "f1")
+    tokens.reviews_due = {"many": 12, "few": 2}
+    midday = datetime(2026, 9, 14, 5, 0, tzinfo=UTC)
+
+    early = await service.send_review_reminders(midday - timedelta(minutes=1), 12, 20)
+    first = await service.send_review_reminders(midday, 12, 20)
+    again = await service.send_review_reminders(midday + timedelta(hours=1), 12, 20)
+    tomorrow = await service.send_review_reminders(midday + timedelta(days=1), 12, 20)
+
+    assert (early, first, again, tomorrow) == (0, 1, 0, 1)
+    assert sender.tokens_sent() == ["m1", "m1"]
+    assert "12 câu" in sender.sent[0][1].body
 
 
 def _season(starts_at: datetime) -> GameSeason:

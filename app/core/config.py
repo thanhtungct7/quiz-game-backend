@@ -79,6 +79,10 @@ class Settings(BaseSettings):
     quest_reminder_hour: int = Field(default=21, ge=0, le=23)
     quest_reminder_minute: int = Field(default=30, ge=0, le=59)
 
+    # Same clock: from this hour until the streak reminder's, learners with words and
+    # grammar due for review are told so.
+    review_reminder_hour: int = Field(default=12, ge=0, le=23)
+
     # AI conversation practice (DeepSeek). Left empty, the conversation routes answer 503
     # and nothing else in the app notices.
     deepseek_api_key: SecretStr | None = None

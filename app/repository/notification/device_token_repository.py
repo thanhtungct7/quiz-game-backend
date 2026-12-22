@@ -10,6 +10,7 @@ from app.models.game.daily_quest import UserDailyActivityChest, UserDailyQuest
 from app.models.game.user_game_profile import UserGameProfile
 from app.models.notification.notification_dispatch import NotificationDispatch
 from app.models.notification.user_device_token import DeviceType, UserDeviceToken
+from app.repository.review.review_repository import due_by_user
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,14 @@ class QuestRecipient:
     user_id: str
     quests_left: int
     chests_ready: int
+
+
+@dataclass(frozen=True)
+class ReviewRecipient:
+    """A user the review reminder is due for, with how much waits for them."""
+
+    user_id: str
+    due: int
 
 
 class DeviceTokenRepository:
@@ -202,6 +211,33 @@ class DeviceTokenRepository:
             QuestRecipient(user_id=user_id, quests_left=int(left), chests_ready=max(0, int(ready)))
             for user_id, left, ready in result.all()
         ]
+
+    async def pending_review_recipients(
+        self, kind: str, dedupe_key: str, now: datetime, *, minimum: int, limit: int
+    ) -> list[ReviewRecipient]:
+        """Users with a live device, not yet sent this occasion, who have at
+        least `minimum` reviews due."""
+        due = due_by_user(now)
+        already_sent = exists().where(
+            NotificationDispatch.user_id == User.id,
+            NotificationDispatch.kind == kind,
+            NotificationDispatch.dedupe_key == dedupe_key,
+        )
+        has_live_device = exists().where(
+            UserDeviceToken.user_id == User.id,
+            UserDeviceToken.is_active.is_(True),
+        )
+        statement = (
+            select(User.id, due.c.due)
+            .join(due, due.c.user_id == User.id)
+            .where(
+                User.is_active.is_(True), has_live_device, ~already_sent, due.c.due >= minimum
+            )
+            .order_by(User.id)
+            .limit(limit)
+        )
+        result = await self.db.execute(statement)
+        return [ReviewRecipient(user_id=user_id, due=int(count)) for user_id, count in result.all()]
 
     async def active_tokens_by_user(self, user_ids: list[str]) -> dict[str, list[str]]:
         if not user_ids:
