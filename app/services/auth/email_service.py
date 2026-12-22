@@ -1,10 +1,8 @@
 import asyncio
-import html
 import smtplib
 import ssl
 from email.message import EmailMessage
 from typing import Protocol
-from urllib.parse import quote
 
 from app.core.config import Settings
 
@@ -34,20 +32,14 @@ class SmtpEmailService:
         message["From"] = str(self.config.smtp_from_email)
         message["To"] = recipient
 
-        # The code leads and the link trails, because the link is not tappable in the mailbox
-        # that matters: Gmail allows only a handful of schemes (http, https, mailto, ftp) in an
-        # href and strips the rest, so `quizgame://` arrives as plain text on the phone as well
-        # as the desktop. The anchor below is kept for the clients that do honour a custom
-        # scheme, but nothing in the wording may promise a tap.
         message.set_content(
             "Bạn vừa yêu cầu đặt lại mật khẩu Quiz Game.\n\n"
             'Mở app > Quên mật khẩu > "Đã có mã đặt lại? Nhập tại đây", rồi dán mã này:\n\n'
             f"{reset_token}\n\n"
-            f"Mã có hiệu lực trong {expire_minutes} phút. Tuyệt đối không chia sẻ mã này với bất kỳ ai.\n"
+            f"Mã có hiệu lực trong {expire_minutes} phút. "
+            "Tuyệt đối không chia sẻ mã này với bất kỳ ai.\n"
             "Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này.\n"
         )
-        # `word-break` because the code is 43 unbroken characters and would otherwise run off a
-        # phone screen; `user-select: all` so one tap selects the whole of it and nothing around it.
         message.add_alternative(
             f"""
 <html>
@@ -55,7 +47,8 @@ class SmtpEmailService:
     <h2>Bạn vừa yêu cầu đặt lại mật khẩu Quiz Game.</h2>
     <p>Nhập mã xác thực 6 chữ số dưới đây vào trong ứng dụng:</p>
     <div style="font-size: 32px; font-weight:bold; letter-spacing: 8px; color: #2563EB;
-                background: #F3F4F6; padding: 16px; border-radius: 8px; margin: 24px auto; mã-width: 300px;">
+                background: #F3F4F6; padding: 16px; border-radius: 8px; margin: 24px auto;
+                max-width: 300px;">
       {reset_token}
     </div>
     <p>Mã có hiệu lực trong {expire_minutes} phút. Tuyệt đối không chia sẻ mã này với bất kỳ ai.</p>

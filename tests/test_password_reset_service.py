@@ -3,10 +3,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.core.exceptions import InvalidPasswordResetTokenError
-from app.core.security import hash_password, hash_password_reset_token, verify_password
+from app.core.security import hash_password, hash_password_reset_code, verify_password
 from app.models.auth.password_reset_token import PasswordResetToken
 from app.models.auth.user import User
-from app.services.auth.password_reset_service import PasswordResetService
+from app.services.auth.password_reset_service import MAX_ATTEMPTS, PasswordResetService
 
 
 class FakeUserRepository:
@@ -15,11 +15,6 @@ class FakeUserRepository:
 
     async def get_user_by_email(self, email: str) -> User | None:
         if self.user is not None and self.user.email == email:
-            return self.user
-        return None
-
-    async def get_by_id(self, user_id: str) -> User | None:
-        if self.user is not None and self.user.id == user_id:
             return self.user
         return None
 
@@ -38,11 +33,21 @@ class FakeResetTokenRepository:
                 and existing.revoked_at is None
             ):
                 existing.revoked_at = revoked_at
+        token.attempts = 0
         self.tokens.append(token)
         return token
 
-    async def get_by_hash_for_update(self, token_hash: str) -> PasswordResetToken | None:
-        return next((t for t in self.tokens if t.token_hash == token_hash), None)
+    async def get_activate_token_by_user_id(self, user_id: str) -> PasswordResetToken | None:
+        return next(
+            (
+                token
+                for token in reversed(self.tokens)
+                if token.user_id == user_id
+                and token.used_at is None
+                and token.revoked_at is None
+            ),
+            None,
+        )
 
 
 class FakeRefreshTokenRepository:
@@ -106,17 +111,18 @@ def make_service(
 
 
 @pytest.mark.asyncio
-async def test_request_stores_only_the_token_hash_and_emails_the_raw_token() -> None:
+async def test_request_stores_only_the_code_hash_and_emails_six_digits() -> None:
     service, reset_tokens, _, emails = make_service(make_user())
 
     await service.request_password_reset("player@example.com")
 
     assert len(emails.sent) == 1  # type: ignore[attr-defined]
-    recipient, raw_token = emails.sent[0]  # type: ignore[attr-defined]
+    recipient, code = emails.sent[0]  # type: ignore[attr-defined]
     assert recipient == "player@example.com"
     stored = reset_tokens.tokens[0]
-    assert stored.token_hash == hash_password_reset_token(raw_token)
-    assert raw_token not in stored.token_hash
+    assert stored.token_hash == hash_password_reset_code(code, stored.user_id)
+    assert len(code) == 6 and code.isascii() and code.isdecimal()
+    assert stored.token_hash != code
 
 
 @pytest.mark.asyncio
@@ -142,7 +148,14 @@ async def test_request_stays_silent_for_accounts_that_cannot_be_reset(user: User
 
 
 @pytest.mark.asyncio
-async def test_request_revokes_the_previous_unused_token() -> None:
+async def test_request_revokes_the_previous_unused_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codes = iter(("012345", "654321"))
+    monkeypatch.setattr(
+        "app.services.auth.password_reset_service.create_password_reset_code",
+        lambda: next(codes),
+    )
     service, reset_tokens, _, emails = make_service(make_user())
 
     await service.request_password_reset("player@example.com")
@@ -154,7 +167,11 @@ async def test_request_revokes_the_previous_unused_token() -> None:
 
     # The superseded token is refused even though it was never used.
     with pytest.raises(InvalidPasswordResetTokenError):
-        await service.reset_password(emails.sent[0][1], "brand-new-password")  # type: ignore[attr-defined]
+        await service.reset_password(
+            "player@example.com",
+            emails.sent[0][1],  # type: ignore[attr-defined]
+            "brand-new-password",
+        )
 
 
 @pytest.mark.asyncio
@@ -171,9 +188,9 @@ async def test_reset_sets_the_new_password_and_burns_the_token() -> None:
     user = make_user()
     service, reset_tokens, refresh_tokens, emails = make_service(user)
     await service.request_password_reset("player@example.com")
-    raw_token = emails.sent[0][1]  # type: ignore[attr-defined]
+    code = emails.sent[0][1]  # type: ignore[attr-defined]
 
-    await service.reset_password(raw_token, "brand-new-password")
+    await service.reset_password("player@example.com", code, "brand-new-password")
 
     assert verify_password("brand-new-password", user.hashed_password or "")
     assert not verify_password("old-password", user.hashed_password or "")
@@ -187,11 +204,11 @@ async def test_reset_sets_the_new_password_and_burns_the_token() -> None:
 async def test_reset_refuses_a_token_that_was_already_used() -> None:
     service, _, _, emails = make_service(make_user())
     await service.request_password_reset("player@example.com")
-    raw_token = emails.sent[0][1]  # type: ignore[attr-defined]
-    await service.reset_password(raw_token, "brand-new-password")
+    code = emails.sent[0][1]  # type: ignore[attr-defined]
+    await service.reset_password("player@example.com", code, "brand-new-password")
 
     with pytest.raises(InvalidPasswordResetTokenError):
-        await service.reset_password(raw_token, "another-password")
+        await service.reset_password("player@example.com", code, "another-password")
 
 
 @pytest.mark.asyncio
@@ -201,7 +218,11 @@ async def test_reset_refuses_an_expired_token() -> None:
     reset_tokens.tokens[0].expires_at = datetime.now(UTC) - timedelta(minutes=1)
 
     with pytest.raises(InvalidPasswordResetTokenError):
-        await service.reset_password(emails.sent[0][1], "brand-new-password")  # type: ignore[attr-defined]
+        await service.reset_password(
+            "player@example.com",
+            emails.sent[0][1],  # type: ignore[attr-defined]
+            "brand-new-password",
+        )
 
 
 @pytest.mark.asyncio
@@ -209,4 +230,41 @@ async def test_reset_refuses_an_unknown_token() -> None:
     service, _, _, _ = make_service(make_user())
 
     with pytest.raises(InvalidPasswordResetTokenError):
-        await service.reset_password("not-a-real-token", "brand-new-password")
+        await service.reset_password("player@example.com", "000000", "brand-new-password")
+
+
+@pytest.mark.asyncio
+async def test_wrong_codes_use_up_attempts_and_block_the_correct_code() -> None:
+    user = make_user()
+    service, reset_tokens, refresh_tokens, emails = make_service(user)
+    await service.request_password_reset(user.email)
+    correct_code = emails.sent[0][1]  # type: ignore[attr-defined]
+    wrong_code = "000000" if correct_code != "000000" else "000001"
+    token = reset_tokens.tokens[0]
+
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        with pytest.raises(InvalidPasswordResetTokenError):
+            await service.reset_password(user.email, wrong_code, "brand-new-password")
+        assert token.attempts == attempt
+
+    with pytest.raises(InvalidPasswordResetTokenError):
+        await service.reset_password(user.email, correct_code, "brand-new-password")
+
+    assert token.revoked_at is not None
+    assert token.used_at is None
+    assert verify_password("old-password", user.hashed_password or "")
+    assert refresh_tokens.revoked_user_ids == []
+
+
+@pytest.mark.asyncio
+async def test_reset_code_cannot_be_submitted_under_a_different_email() -> None:
+    user = make_user()
+    service, reset_tokens, _, emails = make_service(user)
+    await service.request_password_reset(user.email)
+    code = emails.sent[0][1]  # type: ignore[attr-defined]
+
+    with pytest.raises(InvalidPasswordResetTokenError):
+        await service.reset_password("another@example.com", code, "brand-new-password")
+
+    assert reset_tokens.tokens[0].attempts == 0
+    assert reset_tokens.tokens[0].used_at is None

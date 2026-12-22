@@ -7,20 +7,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.exceptions import InvalidPasswordResetTokenError
 from app.core.security import (
-    create_password_reset_token,
+    create_password_reset_code,
     hash_password,
-    hash_password_reset_token,
+    hash_password_reset_code,
 )
 from app.models.auth.password_reset_token import PasswordResetToken
 from app.repository.auth.password_reset_token_repository import PasswordResetTokenRepository
 from app.repository.auth.refresh_token_repository import RefreshTokenRepository
 from app.repository.auth.user_repository import UserRepository
 from app.services.auth.email_service import EmailService
-from app.core.security import create_password_reset_code, hash_password_reset_code
 
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 5
+
 
 class PasswordResetService:
     def __init__(
@@ -40,7 +40,7 @@ class PasswordResetService:
     async def request_password_reset(
         self, email: str, background_tasks: BackgroundTasks | None = None
     ) -> None:
-        """Email a reset link if the address matches a resettable account.
+        """Email a reset code if the address matches a resettable account.
 
         Always returns silently for an unknown, inactive, or Google-only
         account — the caller must not be able to tell which case it was,
@@ -86,7 +86,7 @@ class PasswordResetService:
         the user out everywhere, so a leaked session can't survive a reset
         the account owner triggered because they suspected a compromise."""
         user = await self.users.get_user_by_email(email)
-        if user is None or not user.is_active: 
+        if user is None or not user.is_active:
             raise InvalidPasswordResetTokenError("Email not found or code invalid")
 
         now = datetime.now(UTC)
@@ -98,14 +98,18 @@ class PasswordResetService:
         if reset_token.attempts >= MAX_ATTEMPTS:
             reset_token.revoked_at = now
             await self.db.commit()
-            raise InvalidPasswordResetTokenError("Password reset token has been used too many times")
+            raise InvalidPasswordResetTokenError(
+                "Password reset token has been used too many times"
+            )
 
         expected_hash = hash_password_reset_code(code, user.id)
         if reset_token.token_hash != expected_hash:
-            reset_token.attempts +=1
+            reset_token.attempts += 1
             await self.db.commit()
             remaining = MAX_ATTEMPTS - reset_token.attempts
-            raise InvalidPasswordResetTokenError(f"Invalid password reset token. {remaining} attempts remaining.")
+            raise InvalidPasswordResetTokenError(
+                f"Invalid password reset token. {remaining} attempts remaining."
+            )
 
         user.hashed_password = hash_password(new_password)
         reset_token.used_at = now

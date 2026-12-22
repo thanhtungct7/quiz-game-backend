@@ -2,6 +2,7 @@ from typing import NoReturn
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException, status
+from pydantic import ValidationError
 
 from app.api.routes.auth.auth import forgot_password, google_login, reset_password
 from app.core.exceptions import (
@@ -52,6 +53,7 @@ async def test_google_login_maps_domain_errors_to_http_statuses(
 class RecordingPasswordResetService:
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error
+        self.resets: list[tuple[str, str, str]] = []
         self.requested: list[tuple[str, object]] = []
 
     async def request_password_reset(
@@ -59,8 +61,8 @@ class RecordingPasswordResetService:
     ) -> None:
         self.requested.append((email, background_tasks))
 
-    async def reset_password(self, token: str, new_password: str) -> None:
-        del token, new_password
+    async def reset_password(self, email: str, code: str, new_password: str) -> None:
+        self.resets.append((email, code, new_password))
         if self.error is not None:
             raise self.error
 
@@ -84,24 +86,40 @@ async def test_forgot_password_hands_the_send_to_background_tasks() -> None:
 
 @pytest.mark.asyncio
 async def test_reset_password_returns_no_content_on_success() -> None:
+    service = RecordingPasswordResetService()
     response = await reset_password(
-        ResetPasswordRequest(token="t" * 32, new_password="brand-new-password"),  # noqa: S106
-        RecordingPasswordResetService(),  # type: ignore[arg-type]
+        ResetPasswordRequest(
+            email="player@example.com", code="012345", new_password="brand-new-password"  # noqa: S106
+        ),
+        service,  # type: ignore[arg-type]
     )
 
+    assert service.resets == [("player@example.com", "012345", "brand-new-password")]
     assert response.status_code == status.HTTP_204_NO_CONTENT
+    assert response.body == b""
 
 
 @pytest.mark.asyncio
-async def test_reset_password_maps_an_invalid_token_to_400() -> None:
+async def test_reset_password_maps_an_invalid_code_to_400() -> None:
     service = RecordingPasswordResetService(
         InvalidPasswordResetTokenError("Invalid or expired password reset token")
     )
 
     with pytest.raises(HTTPException) as raised:
         await reset_password(
-            ResetPasswordRequest(token="t" * 32, new_password="brand-new-password"),  # noqa: S106
+            ResetPasswordRequest(
+                email="player@example.com", code="012345", new_password="brand-new-password"  # noqa: S106
+            ),
             service,  # type: ignore[arg-type]
         )
 
     assert raised.value.status_code == status.HTTP_400_BAD_REQUEST
+    assert raised.value.detail == "Invalid or expired password reset token"
+
+
+@pytest.mark.parametrize("code", ["12345", "1234567", "12a456"])
+def test_reset_password_rejects_codes_other_than_six_digits(code: str) -> None:
+    with pytest.raises(ValidationError, match="code"):
+        ResetPasswordRequest(
+            email="player@example.com", code=code, new_password="brand-new-password"  # noqa: S106
+        )

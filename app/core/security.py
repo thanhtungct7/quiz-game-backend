@@ -4,7 +4,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
-import secrets
 from pwdlib import PasswordHash
 
 from app.core.config import settings
@@ -17,7 +16,7 @@ def create_password_reset_code() -> str:
 
 def hash_password_reset_code(code: str, user_id: str) -> str:
     salt = f"{user_id}: {settings.secret_key}"
-    return hashlib.sha256(f"{salt}:{code}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{salt}:{code}".encode()).hexdigest()
 
 def hash_password(password: str) -> str:
     return password_hash.hash(password)
