@@ -8,6 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.content.challenge import Challenge
 from app.models.progress.user_lesson_progress import UserLessonProgress
+from app.models.review.grammar import GrammarAnswer
 from app.models.review.lesson_remediation import (
     LessonRemediation,
     LessonRemediationItem,
@@ -74,7 +75,12 @@ class ReviewRepository:
         return result.scalar_one_or_none()
 
     def add(
-        self, row: UserMistake | ReviewItem | LessonRemediation | LessonRemediationItem
+        self,
+        row: UserMistake
+        | ReviewItem
+        | LessonRemediation
+        | LessonRemediationItem
+        | GrammarAnswer,
     ) -> None:
         self.db.add(row)
 

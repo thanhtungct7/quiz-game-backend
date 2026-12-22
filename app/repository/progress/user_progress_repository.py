@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.content.lesson import Lesson
 from app.models.progress.user_challenge_progress import UserChallengeProgress
 from app.models.progress.user_lesson_progress import LessonProgressStatus, UserLessonProgress
+from app.models.review.grammar import GrammarAnswer
 
 
 class UserProgressRepository:
@@ -21,6 +22,10 @@ class UserProgressRepository:
         )
         result = await self.db.execute(statement)
         return result.scalar_one_or_none()
+
+    def add_grammar_answer(self, answer: GrammarAnswer) -> None:
+        """Committed together with the attempt it belongs to."""
+        self.db.add(answer)
 
     async def create_challenge_progress(
         self, progress: UserChallengeProgress

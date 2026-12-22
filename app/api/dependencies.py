@@ -40,6 +40,7 @@ from app.repository.notification.notification_dispatch_repository import (
 from app.repository.profile.profile_stats_repository import ProfileStatsRepository
 from app.repository.progress.user_progress_repository import UserProgressRepository
 from app.repository.pve.lesson_battle_repository import LessonBattleRepository
+from app.repository.review.grammar_repository import GrammarRepository
 from app.repository.review.review_repository import ReviewRepository
 from app.services.ai.llm_client import get_llm_client
 from app.services.auth.auth_service import AuthService
@@ -65,6 +66,7 @@ from app.services.notification.push_sender import get_push_sender
 from app.services.profile.profile_service import ProfileService
 from app.services.progress.progress_service import ProgressService
 from app.services.pve.battle_service import BattleService
+from app.services.review.grammar_service import GrammarService
 from app.services.review.review_service import ReviewService
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -324,6 +326,15 @@ def get_review_service(db: DatabaseSession) -> ReviewService:
     )
 
 
+def get_grammar_service(db: DatabaseSession) -> GrammarService:
+    return GrammarService(
+        grammar=GrammarRepository(db),
+        candidates=ReviewRepository(db),
+        challenges=ChallengeRepository(db),
+        locked_ids=get_benchmark_exam_service(db).locked_challenge_ids,
+    )
+
+
 def get_conversation_service(db: DatabaseSession) -> ConversationService:
     return ConversationService(
         conversations=ConversationRepository(db),
@@ -365,6 +376,7 @@ NotificationServiceDependency = Annotated[
     NotificationService, Depends(get_notification_service)
 ]
 ReviewServiceDependency = Annotated[ReviewService, Depends(get_review_service)]
+GrammarServiceDependency = Annotated[GrammarService, Depends(get_grammar_service)]
 ConversationServiceDependency = Annotated[
     ConversationService, Depends(get_conversation_service)
 ]

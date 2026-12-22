@@ -30,6 +30,7 @@ from app.core.exceptions import (
     RemediationNotFoundError,
 )
 from app.models.content.challenge import Challenge
+from app.models.review.grammar import GrammarAnswer
 from app.models.review.lesson_remediation import (
     LessonRemediation,
     LessonRemediationItem,
@@ -60,6 +61,7 @@ from app.services.review import leitner
 from app.services.review.review_keys import (
     Candidate,
     ReviewKind,
+    is_grammar,
     kind_of,
     pick,
 )
@@ -444,6 +446,16 @@ class ReviewService:
         graded = grade(challenge, answer.selected_option_id, answer.selected_option_ids)
 
         now = self.clock()
+        if is_grammar(challenge.review_key):
+            self.review.add(
+                GrammarAnswer(
+                    user_id=user_id,
+                    review_key=challenge.review_key,
+                    challenge_id=challenge.id,
+                    correct=graded.correct,
+                    answered_at=now,
+                )
+            )
         was_due = leitner.is_due(row.due_at, row.mastered, now)
         if isinstance(row, ReviewItem):
             await self._review_item(row, challenge, graded.correct, now)
@@ -518,7 +530,12 @@ class ReviewStore(Protocol):
 
     async def commit(self) -> None: ...
     def add(
-        self, row: UserMistake | ReviewItem | LessonRemediation | LessonRemediationItem
+        self,
+        row: UserMistake
+        | ReviewItem
+        | LessonRemediation
+        | LessonRemediationItem
+        | GrammarAnswer,
     ) -> None: ...
     async def lesson_keys(self, lesson_id: str) -> list[tuple[str, str]]: ...
     async def list_items(self, user_id: str, review_keys: list[str]) -> list[ReviewItem]: ...

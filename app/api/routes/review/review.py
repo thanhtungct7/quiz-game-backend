@@ -9,16 +9,18 @@ from typing import Annotated, NoReturn
 
 from fastapi import APIRouter, HTTPException, Query, status
 
-from app.api.dependencies import CurrentUser, ReviewServiceDependency
+from app.api.dependencies import CurrentUser, GrammarServiceDependency, ReviewServiceDependency
 from app.api.rate_limit import limit_by_user
 from app.api.routes.content._content_errors import raise_content_http_error
 from app.core import rate_limit_policies as limits
 from app.core.exceptions import (
     ApplicationError,
     ChallengeNotInRemediationError,
+    GrammarPointNotLearntError,
     MistakeNotFoundError,
     RemediationNotFoundError,
 )
+from app.schemas.review.grammar import GrammarOverview
 from app.schemas.review.review import (
     MistakeFilter,
     MistakePage,
@@ -37,6 +39,7 @@ _NOT_FOUND = {
     RemediationNotFoundError: "REMEDIATION_NOT_FOUND",
     ChallengeNotInRemediationError: "CHALLENGE_NOT_IN_REMEDIATION",
     MistakeNotFoundError: "MISTAKE_NOT_FOUND",
+    GrammarPointNotLearntError: "GRAMMAR_POINT_NOT_LEARNT",
 }
 
 
@@ -96,6 +99,24 @@ async def list_mistakes(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> MistakePage:
     return await service.list_mistakes(current_user.id, status_filter, limit, offset)
+
+
+@router.get("/grammar", response_model=GrammarOverview)
+async def get_grammar_overview(
+    current_user: CurrentUser, service: GrammarServiceDependency
+) -> GrammarOverview:
+    return await service.overview(current_user.id)
+
+
+@router.get("/grammar/{review_key}/practice", response_model=ReviewSession)
+async def get_grammar_practice(
+    review_key: str, current_user: CurrentUser, service: GrammarServiceDependency
+) -> ReviewSession:
+    """Questions on one learnt point. Answers go to `/session/answer`."""
+    try:
+        return await service.practice(current_user.id, review_key)
+    except ApplicationError as exc:
+        _raise(exc)
 
 
 @router.get("/session", response_model=ReviewSession)

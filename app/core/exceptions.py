@@ -216,6 +216,10 @@ class MistakeNotFoundError(ApplicationError):
     """Raised when a review answer names a question that is not in the notebook."""
 
 
+class GrammarPointNotLearntError(ApplicationError):
+    """Raised when practice is asked for on a point no completed lesson taught."""
+
+
 class AiUnavailableError(ApplicationError):
     """Raised when the AI provider is not configured, or failed after its retry."""
 

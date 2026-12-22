@@ -8,6 +8,7 @@ from app.core.exceptions import (
 )
 from app.models.progress.user_challenge_progress import UserChallengeProgress
 from app.models.progress.user_lesson_progress import LessonProgressStatus, UserLessonProgress
+from app.models.review.grammar import GrammarAnswer
 from app.repository.content.challenge_repository import ChallengeRepository
 from app.repository.content.course_repository import CourseRepository
 from app.repository.content.lesson_repository import LessonRepository
@@ -21,6 +22,7 @@ from app.schemas.progress.progress import (
 )
 from app.services.content.grading import grade
 from app.services.game.lesson_rewards import LessonRewardService
+from app.services.review.review_keys import is_grammar
 
 
 class ProgressService:
@@ -67,6 +69,16 @@ class ProgressService:
 
         graded = grade(challenge, selected_option_id, selected_option_ids)
 
+        if is_grammar(challenge.review_key):
+            self.progress.add_grammar_answer(
+                GrammarAnswer(
+                    user_id=user_id,
+                    review_key=challenge.review_key,
+                    challenge_id=challenge.id,
+                    correct=graded.correct,
+                    answered_at=datetime.now(UTC),
+                )
+            )
         await self._record_attempt(
             user_id, challenge.id, challenge.lesson_id, graded.recorded_option_id, graded.correct
         )

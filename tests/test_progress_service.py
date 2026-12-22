@@ -15,6 +15,7 @@ from app.models.content.lesson import Lesson
 from app.models.content.unit import Unit
 from app.models.progress.user_challenge_progress import UserChallengeProgress
 from app.models.progress.user_lesson_progress import LessonProgressStatus, UserLessonProgress
+from app.models.review.grammar import GrammarAnswer
 from app.services.progress.progress_service import ProgressService
 
 
@@ -90,7 +91,11 @@ class FakeUserProgressRepository:
     def __init__(self) -> None:
         self.challenge_progress: dict[tuple[str, str], UserChallengeProgress] = {}
         self.lesson_progress: dict[tuple[str, str], UserLessonProgress] = {}
+        self.grammar: list[tuple[str, bool]] = []
         self._next_id = 0
+
+    def add_grammar_answer(self, answer: GrammarAnswer) -> None:
+        self.grammar.append((answer.review_key, answer.correct))
 
     def _new_id(self) -> str:
         self._next_id += 1
@@ -240,6 +245,19 @@ async def test_check_answer_marks_correct_and_incorrect_selections() -> None:
     assert correct.correct is True
     assert correct.correct_option_ids == ["c0-a"]
     assert incorrect.correct is False
+
+
+@pytest.mark.asyncio
+async def test_check_answer_logs_every_answer_about_a_grammar_point() -> None:
+    grammar, word = _make_challenge("c0", "lesson-1"), _make_challenge("c1", "lesson-1")
+    grammar.review_key, word.review_key = "grammar:can", "word:1"
+    service, progress_repo = build_service([grammar, word])
+
+    await service.check_answer("user-1", "c0", "c0-a")
+    await service.check_answer("user-1", "c0", "c0-b")
+    await service.check_answer("user-1", "c1", "c1-a")
+
+    assert progress_repo.grammar == [("grammar:can", True), ("grammar:can", False)]
 
 
 @pytest.mark.asyncio

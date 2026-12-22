@@ -37,6 +37,7 @@ from app.models.notification.user_device_token import UserDeviceToken
 from app.models.progress.user_challenge_progress import UserChallengeProgress
 from app.models.progress.user_lesson_progress import UserLessonProgress
 from app.models.pve.lesson_battle import LessonBattle
+from app.models.review.grammar import GrammarAnswer, GrammarPoint
 from app.models.review.lesson_remediation import LessonRemediation, LessonRemediationItem
 from app.models.review.review_item import ReviewItem
 from app.models.review.user_mistake import UserMistake
@@ -45,6 +46,8 @@ __all__ = [
     "User",
     "RefreshToken",
     "ReviewItem",
+    "GrammarAnswer",
+    "GrammarPoint",
     "PasswordResetToken",
     "Course",
     "Lesson",

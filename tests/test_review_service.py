@@ -15,6 +15,7 @@ from app.core.exceptions import (
 from app.models.content.challenge import Challenge, ChallengeDifficulty, ChallengeType
 from app.models.content.challenge_option import ChallengeOption
 from app.models.content.lesson import Lesson
+from app.models.review.grammar import GrammarAnswer
 from app.models.review.lesson_remediation import (
     LessonRemediation,
     LessonRemediationItem,
@@ -102,6 +103,7 @@ class FakeStore:
         self.mistakes: list[UserMistake] = []
         self.gates: list[LessonRemediation] = []
         self.commits = 0
+        self.grammar: list[tuple[str, bool]] = []
 
     async def commit(self) -> None:
         self.commits += 1
@@ -113,6 +115,8 @@ class FakeStore:
             self.gates.append(row)
         elif isinstance(row, ReviewItem):
             self.items.append(row)
+        elif isinstance(row, GrammarAnswer):
+            self.grammar.append((row.challenge_id, row.correct))
 
     async def lesson_keys(self, lesson_id: str) -> list[tuple[str, str]]:
         return list(self.keys.items())
@@ -640,3 +644,13 @@ async def test_only_what_was_due_counts_toward_the_review_quest() -> None:
     # A forgotten word was still reviewed.
     await harness.service.answer_review(USER, _wrong("w2-pic"))
     assert harness.quests.reviews == 2
+
+
+async def test_reviewing_grammar_is_logged_but_fixing_it_after_a_battle_is_not() -> None:
+    harness = Harness(list(GRAMMAR), keys=GRAMMAR)
+    await harness.service.settle_battle(USER, LESSON, "b", ["g1"], won=True)
+    await harness.service.answer_remediation(USER, LESSON, _right("g1"))
+    assert harness.store.grammar == []
+    answer = _wrong("g2").model_copy(update={"review_key": "grammar:can"})
+    await harness.service.answer_review(USER, answer)
+    assert harness.store.grammar == [("g2", False)]

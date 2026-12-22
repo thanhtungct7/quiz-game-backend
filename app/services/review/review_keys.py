@@ -25,6 +25,10 @@ def kind_of(review_key: str) -> ReviewKind:
     return ReviewKind(review_key.split(":", 1)[0].upper())
 
 
+def is_grammar(review_key: str | None) -> bool:
+    return review_key is not None and review_key.startswith(GRAMMAR_PREFIX)
+
+
 @dataclass(frozen=True)
 class Candidate:
     """A question that could be asked for a review key."""
