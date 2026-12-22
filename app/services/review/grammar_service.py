@@ -19,7 +19,8 @@ from app.schemas.content.lesson_guide import GrammarTip
 from app.schemas.review.grammar import GrammarOverview, GrammarPointStats
 from app.schemas.review.review import ReviewSession, ReviewSessionItem
 from app.services.content.challenge_presenter import to_public_challenge
-from app.services.review.review_keys import Candidate, ReviewKind
+from app.services.review.review_keys import AskAs, Candidate, ReviewKind
+from app.services.review.review_service import typing_hint
 
 RECENT_ANSWERS = 10
 PRACTICE_SIZE = 10
@@ -100,27 +101,38 @@ class GrammarService:
         if item is None:
             raise GrammarPointNotLearntError(review_key)
         locked = await self.locked_ids(user_id)
+        last = await self.grammar.last_answers(user_id, review_key)
         chosen = choose_practice(
             [
                 c
                 for c in await self.candidates.candidates(user_id, [review_key])
                 if c.challenge_id not in locked
             ],
-            await self.grammar.last_answers(user_id, review_key),
+            last,
             self.rng,
         )
         found = {c.id: c for c in await self.challenges.list_by_ids(chosen)}
         items = [
-            ReviewSessionItem(
-                challenge=to_public_challenge(found[challenge_id]),
-                box=item.box,
-                kind=ReviewKind.GRAMMAR,
-                review_key=review_key,
-            )
+            _practice_item(found[challenge_id], item, last.get(challenge_id))
             for challenge_id in chosen
             if challenge_id in found
         ]
         return ReviewSession(due_count=len(items), items=items)
+
+
+def _practice_item(
+    challenge: Challenge, item: ReviewItem, last: LastAnswer | None
+) -> ReviewSessionItem:
+    """A question picked right last time is asked again without its options."""
+    typing = typing_hint(challenge) if last is not None and last.correct else None
+    return ReviewSessionItem(
+        challenge=to_public_challenge(challenge),
+        box=item.box,
+        kind=ReviewKind.GRAMMAR,
+        review_key=item.review_key,
+        ask_as=AskAs.CHOICE if typing is None else AskAs.TYPE,
+        typing=typing,
+    )
 
 
 class _Grammar(Protocol):

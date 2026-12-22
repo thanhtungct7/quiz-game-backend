@@ -1,8 +1,9 @@
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from sqlalchemy import ARRAY, Enum, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -76,6 +77,11 @@ class Challenge(Base):
     source_ref: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # What the question is about, for spaced review (services/review/review_keys.py).
     review_key: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    # What the learner is given when asked to type the answer (a `TypingHint`).
+    # None when typing would be unfair: more than one word may fit.
+    typing_hint: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
     correct_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     tags: Mapped[list[str] | None] = mapped_column(ARRAY(String(50)), nullable=True)
     cefr_level: Mapped[str | None] = mapped_column(String(20), nullable=True)

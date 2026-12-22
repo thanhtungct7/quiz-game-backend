@@ -6,6 +6,8 @@ Benchmark Exam grades the same way but must not count as study. Keeping the
 rules here is what stops the two from ever disagreeing about what is correct.
 """
 
+import re
+import unicodedata
 from dataclasses import dataclass
 
 from app.core.exceptions import ChallengeOptionNotFoundError, InvalidAnswerSubmissionError
@@ -93,6 +95,44 @@ def grade_ordered(challenge: Challenge, selected_option_ids: list[str] | None) -
         # A sequence, not a set: this is the sentence in the right order.
         correct_option_ids=[option.id for option in solution],
     )
+
+
+def grade_typed(challenge: Challenge, typed_text: str) -> GradedAnswer:
+    """Grade a word the learner spelled out against the challenge's right option.
+
+    The spelling has to be right, apostrophes included. Capitals, accents,
+    spacing and other punctuation do not count: they are the phone keyboard's
+    doing more than the learner's. "is not" is as good as "isn't".
+    """
+    if challenge.type is ChallengeType.ORDER:
+        raise InvalidAnswerSubmissionError("ORDER challenges cannot be typed")
+    right = [option for option in challenge.options if option.correct]
+    typed = _spelling(typed_text)
+    return GradedAnswer(
+        correct=bool(typed) and any(_spelling(option.text) == typed for option in right),
+        recorded_option_id=None,
+        submitted_option_ids=[],
+        correct_option_ids=[option.id for option in right],
+    )
+
+
+# Not "'s", which is "is", "has" or a possessive.
+_CONTRACTIONS = (
+    (r"\bcan't\b|\bcannot\b", "can not"),
+    (r"\bwon't\b", "will not"),
+    (r"n't\b", " not"),
+    (r"'m\b", " am"),
+    (r"'re\b", " are"),
+    (r"'ll\b", " will"),
+    (r"'ve\b", " have"),
+)
+
+
+def _spelling(text: str) -> str:
+    plain = unicodedata.normalize("NFKD", text.casefold().replace("’", "'"))
+    for short, full in _CONTRACTIONS:
+        plain = re.sub(short, full, plain)
+    return " ".join(re.sub(r"[^a-z0-9' ]", "", plain).split())
 
 
 def answer_key(challenge: Challenge) -> list[str]:

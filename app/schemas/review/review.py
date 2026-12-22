@@ -14,6 +14,8 @@ class ReviewAnswerRequest(BaseModel):
     challenge_id: str
     selected_option_id: str | None = None
     selected_option_ids: list[str] | None = None
+    # The word as spelled by the learner, for an item asked as TYPE.
+    typed_text: str | None = Field(default=None, max_length=100)
     # Echoed from the session item, so an answer counts for what it was asked for.
     review_key: str | None = None
 
@@ -27,11 +29,29 @@ class RemediationBrief(BaseModel):
     remaining: int
 
 
+class TypingHint(BaseModel):
+    """What narrows a typed question down to one answer: several may fit it otherwise.
+
+    Stored as `Challenge.typing_hint` by scripts/import_learning_path.py.
+    """
+
+    # One underscore per letter, the first one shown or not: "f_____ ___".
+    pattern: str
+    # Of a vocabulary word.
+    meaning_vi: str = ""
+    # The title of the grammar point.
+    topic: str | None = None
+    # A wrong form of the answer, to be put right.
+    fix: str | None = None
+
+
 class RemediationItemRead(BaseModel):
     # Not always the question that was missed: see LessonRemediationItem.
     challenge: ChallengePublicRead
     cleared: bool
     attempts: int
+    # Set when the word is to be spelled out instead of chosen.
+    typing: TypingHint | None = None
 
 
 class RemediationRead(RemediationBrief):
@@ -108,6 +128,8 @@ class ReviewSessionItem(BaseModel):
     ask_as: AskAs = AskAs.CHOICE
     # The word to say aloud, for LISTEN only.
     spoken: str | None = None
+    # For TYPE only.
+    typing: TypingHint | None = None
 
 
 class ReviewSession(BaseModel):

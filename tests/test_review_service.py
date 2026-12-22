@@ -37,6 +37,7 @@ from app.services.review.review_service import ReviewService
 
 USER = "alice"
 LESSON = "lesson-1"
+HINT = {"meaning_vi": "nghĩa của a", "pattern": "A"}
 NOW = datetime(2026, 12, 21, 8, 0, tzinfo=UTC)
 
 
@@ -107,6 +108,7 @@ class FakeStore:
         self.gates: list[LessonRemediation] = []
         self.commits = 0
         self.grammar: list[tuple[str, bool]] = []
+        self.typable: set[str] = set()
         self.pictures: set[str] = set()
 
     async def commit(self) -> None:
@@ -140,7 +142,7 @@ class FakeStore:
         self, user_id: str, review_keys: list[str], lesson_id: str | None = None
     ) -> list[Candidate]:
         return [
-            Candidate(c, k, False, c in self.pictures)
+            Candidate(c, k, False, c in self.typable, c in self.pictures)
             for c, k in self.keys.items()
             if k in review_keys
         ]
@@ -271,6 +273,10 @@ class Harness:
             clock=lambda: self.now,
             quests=self.quests,
         )
+
+    def make_typable(self, challenge_id: str) -> None:
+        self.store.typable.add(challenge_id)
+        self.service.challenges.by_id[challenge_id].typing_hint = HINT  # type: ignore[attr-defined]
 
     def mistake(self, challenge_id: str) -> UserMistake:
         found = next(m for m in self.store.mistakes if m.challenge_id == challenge_id)
@@ -662,18 +668,33 @@ async def test_reviewing_grammar_is_logged_but_fixing_it_after_a_battle_is_not()
     assert harness.store.grammar == [("g2", False)]
 
 
-def test_a_word_is_recognised_then_heard() -> None:
-    pool = [Candidate("ex", "word:1", False), Candidate("pic", "word:1", False, is_picture=True)]
-    asked = [choose_question(pool, box, None, set()) for box in range(1, 4)]
-    assert asked == [("ex", AskAs.CHOICE), ("ex", AskAs.CHOICE), ("pic", AskAs.LISTEN)]
+def test_a_word_is_recognised_then_heard_then_written() -> None:
+    pool = [
+        Candidate("def", "word:1", False, is_typable=True),
+        Candidate("ex", "word:1", False),
+        Candidate("pic", "word:1", False, is_picture=True),
+    ]
+    asked = [choose_question(pool, box, None, set()) for box in range(1, 6)]
+    assert asked == [
+        ("def", AskAs.CHOICE),
+        ("def", AskAs.CHOICE),
+        ("pic", AskAs.LISTEN),
+        ("def", AskAs.TYPE),
+        ("def", AskAs.TYPE),
+    ]
     # The one it needs is on an open exam paper: any other question will do.
-    assert choose_question(pool, 3, None, {"pic"}) == ("ex", AskAs.CHOICE)
-    grammar = [Candidate(c, "grammar:can", False) for c in "abc"]
+    assert choose_question(pool, 3, None, {"pic"}) == ("def", AskAs.CHOICE)
+    grammar = [Candidate(c, "grammar:can", False, c != "a") for c in "abc"]
     assert choose_question(grammar, 3, None, set()) == ("a", AskAs.CHOICE)
+    # Written, and still a different one each time.
+    assert choose_question(grammar, 4, "b", set()) == ("c", AskAs.TYPE)
+    # Nothing about it can be typed without guessing.
+    assert choose_question(grammar[:1], 5, None, set()) == ("a", AskAs.CHOICE)
 
 
 async def _word_in_box(box: int) -> Harness:
     h = Harness(["pic", "def"], keys={"pic": "word:1", "def": "word:1"})
+    h.make_typable("def")
     h.store.pictures.add("pic")
     h.store.items.append(
         ReviewItem(
@@ -693,7 +714,36 @@ async def _word_in_box(box: int) -> Harness:
 async def test_a_heard_word_is_sent_to_be_spoken() -> None:
     h = await _word_in_box(3)
     [item] = (await h.service.due_session(USER)).items
-    assert (item.challenge.id, item.ask_as, item.spoken) == ("pic", AskAs.LISTEN, "A")
+    assert (item.challenge.id, item.ask_as, item.spoken, item.typing) == (
+        "pic",
+        AskAs.LISTEN,
+        "A",
+        None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_written_word_comes_with_its_meaning_and_is_graded_by_spelling() -> None:
+    h = await _word_in_box(4)
+    [item] = (await h.service.due_session(USER)).items
+    assert item.ask_as is AskAs.TYPE
+    assert item.spoken is None
+    assert item.typing is not None
+    assert (item.typing.meaning_vi, item.typing.pattern) == ("nghĩa của a", "A")
+
+    right = await h.service.answer_review(
+        USER, ReviewAnswerRequest(challenge_id="def", typed_text=" a ")
+    )
+    assert (right.correct, right.box) == (True, 5)
+
+
+@pytest.mark.asyncio
+async def test_a_misspelled_word_goes_back_to_being_recognised() -> None:
+    h = await _word_in_box(4)
+    result = await h.service.answer_review(
+        USER, ReviewAnswerRequest(challenge_id="def", typed_text="b")
+    )
+    assert (result.correct, result.box, result.correct_option_ids) == (False, 1, ["def-a"])
 
 
 def test_a_missed_question_is_not_asked_again_while_there_is_another() -> None:
@@ -704,6 +754,16 @@ def test_a_missed_question_is_not_asked_again_while_there_is_another() -> None:
     # The others are asked for other mistakes, so the missed one it is.
     assert choose_retry(pool, "a", None, {"b", "c"}) == "a"
     assert choose_retry([], "a", None, set()) == "a"
+
+
+def test_a_retry_is_typed_where_it_can_be() -> None:
+    grammar = [Candidate(c, "grammar:can", False, c in "ac") for c in "abc"]
+    assert choose_retry(grammar, "a", None, set()) == "c"
+    # Both typed ones have been seen: a new choice beats a known answer.
+    assert choose_retry(grammar, "a", "c", set()) == "b"
+    # A word is spelled out again until it is right.
+    word = [Candidate("def", "word:1", False, True), Candidate("ex", "word:1", False)]
+    assert choose_retry(word, "pic", "def", set()) == "def"
 
 
 @pytest.mark.asyncio
@@ -733,11 +793,36 @@ async def test_the_gate_asks_another_question_about_the_same_grammar_point() -> 
 
 
 @pytest.mark.asyncio
+async def test_a_missed_word_has_to_be_spelled_out_to_pass() -> None:
+    keys = {"pic": "word:1", "def": "word:1"}
+    h = Harness(list(keys), keys=keys)
+    h.make_typable("def")
+    await h.service.settle_battle(USER, LESSON, "b1", ["pic"], won=True)
+
+    [item] = (await h.service.get_remediation(USER, LESSON)).items
+    assert item.challenge.id == "def"
+    assert item.typing is not None
+    assert item.typing.meaning_vi == "nghĩa của a"
+
+    wrong = await h.service.answer_remediation(
+        USER, LESSON, ReviewAnswerRequest(challenge_id="def", typed_text="x")
+    )
+    assert not wrong.correct
+    assert wrong.retry is not None
+    assert wrong.retry.typing is not None
+    right = await h.service.answer_remediation(
+        USER, LESSON, ReviewAnswerRequest(challenge_id="def", typed_text="a")
+    )
+    assert right.completed
+
+
+@pytest.mark.asyncio
 async def test_a_question_with_no_other_comes_back_in_a_new_order() -> None:
     h = Harness(["q1"])
     await h.service.settle_battle(USER, LESSON, "b1", ["q1"], won=True)
     orders = set()
     for _ in range(40):
         [item] = (await h.service.get_remediation(USER, LESSON)).items
+        assert item.typing is None
         orders.add(tuple(o.id for o in item.challenge.options))
     assert len(orders) == 2

@@ -53,9 +53,10 @@ from app.schemas.review.review import (
     ReviewSession,
     ReviewSessionItem,
     ReviewSummary,
+    TypingHint,
 )
 from app.services.content.challenge_presenter import to_public_challenge
-from app.services.content.grading import grade
+from app.services.content.grading import GradedAnswer, grade, grade_typed
 from app.services.game.daily_quest_service import DailyQuestTracker
 from app.services.game.daily_quests import QuestEvent
 from app.services.review import leitner
@@ -322,6 +323,7 @@ class ReviewService:
                 challenge=to_public_challenge(found[item.asked_id], rng),
                 cleared=item.cleared,
                 attempts=item.attempts,
+                typing=typing_hint(found[item.asked_id]),
             )
             for item in items
             if item.asked_id in found
@@ -359,7 +361,7 @@ class ReviewService:
         if item is None:
             raise ChallengeNotInRemediationError(answer.challenge_id)
         challenge = await self._unlocked_challenge(user_id, answer.challenge_id)
-        graded = grade(challenge, answer.selected_option_id, answer.selected_option_ids)
+        graded = _grade(challenge, answer)
 
         now = self.clock()
         item.attempts += 1
@@ -493,7 +495,7 @@ class ReviewService:
         row = await self._answered_item(user_id, challenge, answer, mistake) or mistake
         if row is None:
             raise MistakeNotFoundError(answer.challenge_id)
-        graded = grade(challenge, answer.selected_option_id, answer.selected_option_ids)
+        graded = _grade(challenge, answer)
 
         now = self.clock()
         if is_grammar(challenge.review_key):
@@ -624,6 +626,17 @@ def _reschedule(item: ReviewItem, schedule: leitner.Schedule, now: datetime) -> 
     item.last_reviewed_at = now
 
 
+def _grade(challenge: Challenge, answer: ReviewAnswerRequest) -> GradedAnswer:
+    if answer.typed_text is not None:
+        return grade_typed(challenge, answer.typed_text)
+    return grade(challenge, answer.selected_option_id, answer.selected_option_ids)
+
+
+def typing_hint(challenge: Challenge) -> TypingHint | None:
+    stored = challenge.typing_hint
+    return None if stored is None else TypingHint.model_validate(stored)
+
+
 def _session_item(
     challenge: Challenge,
     row: UserMistake | ReviewItem,
@@ -638,6 +651,7 @@ def _session_item(
         review_key=key,
         ask_as=ask_as,
         spoken=word if ask_as is AskAs.LISTEN else None,
+        typing=typing_hint(challenge) if ask_as is AskAs.TYPE else None,
     )
 
 

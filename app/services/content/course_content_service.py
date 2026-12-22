@@ -299,6 +299,9 @@ class CourseContentService:
         if new_type is not None and new_type != challenge.type:
             _validate_correct_flags(new_type, [option.correct for option in challenge.options])
 
+        if "question" in updates or "type" in updates:
+            # Written for the old wording; without it the question is a choice.
+            updates["typing_hint"] = None
         return await self.challenges.update(challenge, updates)
 
     async def delete_challenge(self, challenge_id: str) -> None:
@@ -366,6 +369,9 @@ class CourseContentService:
             ]
             _validate_correct_flags(challenge.type, flags)
 
+        if "text" in updates or "correct" in updates:
+            # The hint spells out the shape of the old answer.
+            (await self.get_challenge(option.challenge_id)).typing_hint = None
         return await self.challenge_options.update(option, updates)
 
     async def delete_challenge_option(self, option_id: str) -> None:

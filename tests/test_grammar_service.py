@@ -14,10 +14,11 @@ from app.repository.review.grammar_repository import LastAnswer
 from app.services.review.grammar_service import (
     PRACTICE_SIZE,
     GrammarService,
+    _practice_item,
     choose_practice,
     is_weak,
 )
-from app.services.review.review_keys import Candidate, ReviewKind
+from app.services.review.review_keys import AskAs, Candidate, ReviewKind
 
 NOW = datetime(2026, 12, 24, 8, 0, tzinfo=UTC)
 CAN = "grammar:can"
@@ -118,3 +119,19 @@ def test_practice_takes_missed_then_new_then_the_longest_ago() -> None:
     assert chosen == ["missed", "new", "old", "recent", "judge"]
     many = [Candidate(str(n), CAN, False) for n in range(30)]
     assert len(choose_practice(many, {}, Random(1))) == PRACTICE_SIZE  # noqa: S311
+
+
+async def test_a_question_picked_right_before_is_asked_without_its_options() -> None:
+    challenge = Challenge(
+        id="c", lesson_id="l", type=ChallengeType.SELECT, question="She ... late.",
+        difficulty=ChallengeDifficulty.EASY, order_index=1, options=[],
+        typing_hint={"pattern": "__", "topic": "To be"},
+    )
+    item = ReviewItem(user_id="u", review_key=CAN, box=2, mastered=False)
+
+    def asked(last: LastAnswer | None) -> AskAs:
+        return _practice_item(challenge, item, last).ask_as
+
+    assert asked(None) is AskAs.CHOICE
+    assert asked(LastAnswer(correct=False, answered_at=NOW)) is AskAs.CHOICE
+    assert asked(LastAnswer(correct=True, answered_at=NOW)) is AskAs.TYPE

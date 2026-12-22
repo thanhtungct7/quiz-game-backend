@@ -211,7 +211,12 @@ class ReviewRepository:
             UserLessonProgress.lesson_id == Challenge.lesson_id,
             UserLessonProgress.completed_at.is_not(None),
         )
-        statement = select(Challenge.id, Challenge.review_key, Challenge.tags).where(
+        statement = select(
+            Challenge.id,
+            Challenge.review_key,
+            Challenge.tags,
+            Challenge.typing_hint.is_not(None),
+        ).where(
             Challenge.review_key.in_(review_keys),
             or_(
                 Challenge.review_key.not_like(f"{GRAMMAR_PREFIX}%"),
@@ -225,9 +230,10 @@ class ReviewRepository:
                 challenge_id,
                 key,
                 is_judgement=JUDGEMENT_TAG in (tags or []),
+                is_typable=typable,
                 is_picture=PICTURE_TAG in (tags or []),
             )
-            for challenge_id, key, tags in result.all()
+            for challenge_id, key, tags, typable in result.all()
         ]
 
     async def list_mistakes_about(
