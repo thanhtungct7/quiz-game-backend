@@ -71,6 +71,7 @@ class FakeQuests:
         self.rows: list[UserDailyQuest] = []
         self.chests: dict[tuple[str, date, int], str] = {}
         self.rollbacks = 0
+        self.due = 0
         self.broken = False
 
     def _template(self, template_id: str) -> DailyQuestTemplate:
@@ -78,6 +79,9 @@ class FakeQuests:
 
     async def rollback(self) -> None:
         self.rollbacks += 1
+
+    async def reviews_due(self, user_id: str, now: datetime) -> int:
+        return self.due
 
     async def active_templates(self) -> list[DailyQuestTemplate]:
         return [t for t in self.templates if t.is_active]
@@ -269,6 +273,18 @@ async def test_the_first_look_of_the_day_draws_four_quests_hardest_first() -> No
     assert view.claimable_count == 0
     # Midnight in Vietnam.
     assert view.resets_at == datetime(2026, 9, 19, 17, 0, tzinfo=UTC)
+
+
+async def test_the_review_quest_never_asks_for_more_than_is_due() -> None:
+    review = _template("REVIEW_10", QuestType.REVIEW, QuestDifficulty.EASY, 10, 20)
+    for due, target in ((4, 4), (25, 10)):
+        world = World()
+        world.quests.templates = [WIN_2, CORRECT_10, COMBO_5, CHAT_1, review]
+        world.quests.due = due
+        await world.tracker().track(USER, QuestEvent(reviews=1), NOW)
+        quest = world.quest(review)
+        assert (quest.target, quest.progress) == (target, 1)
+        assert len(world.quests.rows) == 4
 
 
 async def test_looking_again_keeps_the_same_set() -> None:

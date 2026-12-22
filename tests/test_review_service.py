@@ -23,6 +23,7 @@ from app.models.review.lesson_remediation import (
 from app.models.review.review_item import ReviewItem
 from app.models.review.user_mistake import UserMistake
 from app.schemas.review.review import MistakeFilter, ReviewAnswerRequest
+from app.services.game.daily_quests import QuestEvent
 from app.services.review.review_keys import (
     Candidate,
     ReviewKind,
@@ -219,6 +220,15 @@ class FakeStore:
         return len(await self.list_open_remediations(user_id))
 
 
+class FakeTracker:
+    def __init__(self) -> None:
+        self.reviews = 0
+
+    async def track_quietly(self, user_id: str, event: QuestEvent, now: datetime) -> list[object]:
+        self.reviews += event.reviews
+        return []
+
+
 class Harness:
     def __init__(
         self,
@@ -239,6 +249,7 @@ class Harness:
         async def locked_ids(_user_id: str) -> set[str]:
             return self.locked
 
+        self.quests = FakeTracker()
         self.service = ReviewService(
             review=self.store,
             challenges=FakeChallenges(
@@ -248,6 +259,7 @@ class Harness:
             complete_lesson=complete,
             locked_ids=locked_ids,
             clock=lambda: self.now,
+            quests=self.quests,
         )
 
     def mistake(self, challenge_id: str) -> UserMistake:
@@ -614,3 +626,17 @@ def test_pick_goes_round_every_question_before_repeating() -> None:
     assert asked[1:] == ["a", "b", "c", "a"]
     assert pick(pool, None, {"a", "b", "c"}) == "d"
     assert pick([], None, set()) is None
+
+
+async def test_only_what_was_due_counts_toward_the_review_quest() -> None:
+    harness = Harness(list(WORDS), keys=WORDS)
+    await harness.service.settle_battle(USER, LESSON, "b", [], won=True)
+    await harness.service.answer_review(USER, _right("w1-def"))
+    assert harness.quests.reviews == 0
+    harness.now = NOW + timedelta(days=3)
+    await harness.service.answer_review(USER, _right("w1-def"))
+    await harness.service.answer_review(USER, _right("w1-def"))
+    assert harness.quests.reviews == 1
+    # A forgotten word was still reviewed.
+    await harness.service.answer_review(USER, _wrong("w2-pic"))
+    assert harness.quests.reviews == 2

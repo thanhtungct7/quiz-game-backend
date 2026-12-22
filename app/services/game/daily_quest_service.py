@@ -47,6 +47,7 @@ from app.services.game.daily_quests import (
     MAX_ACTIVITY_POINTS,
     PEAK_TYPES,
     QuestEvent,
+    QuestType,
     activity_points,
     chest_for_milestone,
     draw_seed,
@@ -92,7 +93,9 @@ class DailyQuestTracker:
         templates = await self.quests.active_templates()
         # Seeded by (user, day), so a request racing this one draws the same
         # four and the unique constraint drops the duplicates.
-        drawn = pick_daily_quests(templates, random.Random(draw_seed(user_id, day)))  # noqa: S311
+        reviews_due = await self.quests.reviews_due(user_id, now)
+        rng = random.Random(draw_seed(user_id, day))  # noqa: S311
+        drawn = pick_daily_quests(templates, rng, reviews_due=reviews_due)
         await self.quests.insert_quests(
             [
                 {
@@ -101,7 +104,11 @@ class DailyQuestTracker:
                     "quest_date": day,
                     "quest_type": template.quest_type,
                     "difficulty": template.difficulty,
-                    "target": template.target,
+                    "target": (
+                        min(template.target, reviews_due)
+                        if template.quest_type == QuestType.REVIEW
+                        else template.target
+                    ),
                     "activity_points": template.activity_points,
                     "reward_gold": template.reward_gold,
                     "reward_exp": template.reward_exp,

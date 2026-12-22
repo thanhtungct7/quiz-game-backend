@@ -14,7 +14,7 @@ requests racing to create the same day's set draw the same four quests, and the
 unique constraint on the table lets exactly one of them in.
 
 Progress is measured when a lesson battle, a duo match, a lesson or a
-conversation *ends*, never per answer, so nothing here touches the real-time
+conversation *ends*, and per answer only in a review session, so nothing here touches the real-time
 loops.
 """
 
@@ -39,6 +39,7 @@ class QuestType(StrEnum):
     PLAY_PVP = "PLAY_PVP"
     WIN_PVP = "WIN_PVP"
     AI_CONVERSATION = "AI_CONVERSATION"
+    REVIEW = "REVIEW"
 
 
 class QuestDifficulty(StrEnum):
@@ -68,6 +69,10 @@ MAX_PVP_QUESTS_PER_DAY = 1
 
 # Quests measured as "the best this run managed" rather than "how many so far".
 PEAK_TYPES = frozenset({QuestType.BEST_COMBO})
+
+# A review quest can only be finished by a learner with something due, so it is
+# never part of the random draw: from this many due it takes the easy slot.
+MIN_REVIEWS_FOR_QUEST = 3
 
 # Attempts at a draw that satisfies every rule before settling for less. The
 # real catalog satisfies them on the first try almost every time; the cap only
@@ -126,7 +131,9 @@ def draw_seed(user_id: str, day: date) -> str:
     return f"{user_id}:{day.isoformat()}"
 
 
-def pick_daily_quests[T: QuestTemplateView](templates: Sequence[T], rng: Random) -> list[T]:
+def pick_daily_quests[T: QuestTemplateView](
+    templates: Sequence[T], rng: Random, *, reviews_due: int = 0
+) -> list[T]:
     """Four templates for one day, hardest first.
 
     Rules, in order of importance: one per slot in `DAILY_SLOTS`, never two of
@@ -134,7 +141,17 @@ def pick_daily_quests[T: QuestTemplateView](templates: Sequence[T], rng: Random)
     retried a few times rather than solved exactly, because the catalog is
     small and wide enough that a random fill almost always works. When no
     attempt fills every slot, the fullest one is returned.
+
+    A learner with enough reviews due gets the review quest as the easy one.
     """
+    review = next((t for t in templates if t.quest_type == QuestType.REVIEW), None)
+    drawn = _draw([t for t in templates if t.quest_type != QuestType.REVIEW], rng)
+    if review is None or reviews_due < MIN_REVIEWS_FOR_QUEST:
+        return drawn
+    return [t for t in drawn if t.difficulty != review.difficulty] + [review]
+
+
+def _draw[T: QuestTemplateView](templates: Sequence[T], rng: Random) -> list[T]:
     by_difficulty: dict[str, list[T]] = {}
     for template in sorted(templates, key=lambda t: t.id):
         by_difficulty.setdefault(template.difficulty, []).append(template)
@@ -179,6 +196,7 @@ class QuestEvent:
     pvp_played: int = 0
     pvp_won: int = 0
     ai_conversations: int = 0
+    reviews: int = 0
 
     def amount_for(self, quest_type: QuestType) -> int:
         return {
@@ -190,6 +208,7 @@ class QuestEvent:
             QuestType.PLAY_PVP: self.pvp_played,
             QuestType.WIN_PVP: self.pvp_won,
             QuestType.AI_CONVERSATION: self.ai_conversations,
+            QuestType.REVIEW: self.reviews,
         }[quest_type]
 
     def touched(self) -> dict[QuestType, int]:

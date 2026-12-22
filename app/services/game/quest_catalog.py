@@ -62,6 +62,9 @@ QUEST_TEMPLATES: tuple[QuestTemplateSpec, ...] = (
         "Q_COMBO_5", QuestType.BEST_COMBO, EASY, "Đúng liên tiếp {n} câu trong một trận", 5
     ),
     QuestTemplateSpec("Q_WIN_1", QuestType.WIN_BATTLES, EASY, "Thắng {n} ải", 1),
+    # Not drawn like the rest: given to learners with reviews due, and never for
+    # more than they have due (`daily_quest_service.today`).
+    QuestTemplateSpec("Q_REVIEW_10", QuestType.REVIEW, EASY, "Ôn {n} câu đến hạn", 10),
     # --- medium ---------------------------------------------------------------------
     QuestTemplateSpec(
         "Q_CORRECT_30", QuestType.CORRECT_ANSWERS, MEDIUM, "Trả lời đúng {n} câu", 30

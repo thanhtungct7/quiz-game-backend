@@ -320,6 +320,7 @@ def get_review_service(db: DatabaseSession) -> ReviewService:
         progress=UserProgressRepository(db),
         complete_lesson=progress.mark_lesson_completed,
         locked_ids=exams.locked_challenge_ids,
+        quests=DailyQuestTracker(DailyQuestRepository(db)),
     )
 
 

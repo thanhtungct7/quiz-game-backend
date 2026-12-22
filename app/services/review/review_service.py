@@ -54,6 +54,8 @@ from app.schemas.review.review import (
 )
 from app.services.content.challenge_presenter import to_public_challenge
 from app.services.content.grading import grade
+from app.services.game.daily_quest_service import DailyQuestTracker
+from app.services.game.daily_quests import QuestEvent
 from app.services.review import leitner
 from app.services.review.review_keys import (
     Candidate,
@@ -99,6 +101,7 @@ class ReviewService:
         complete_lesson: CompleteLesson,
         locked_ids: LockedIds | None = None,
         clock: Callable[[], datetime] | None = None,
+        quests: DailyQuestTracker | None = None,
     ) -> None:
         self.review = review
         self.challenges = challenges
@@ -106,6 +109,7 @@ class ReviewService:
         self.complete_lesson = complete_lesson
         self.locked_ids = locked_ids or _nothing_locked
         self.clock = clock or (lambda: datetime.now(UTC))
+        self.quests = quests
 
     # --- writing mistakes -----------------------------------------------------
 
@@ -440,6 +444,7 @@ class ReviewService:
         graded = grade(challenge, answer.selected_option_id, answer.selected_option_ids)
 
         now = self.clock()
+        was_due = leitner.is_due(row.due_at, row.mastered, now)
         if isinstance(row, ReviewItem):
             await self._review_item(row, challenge, graded.correct, now)
         elif graded.correct:
@@ -454,7 +459,7 @@ class ReviewService:
             await self._record_wrong(user_id, [challenge], now)
         row.last_reviewed_at = now
         await self.review.commit()
-        return ReviewAnswerResult(
+        result = ReviewAnswerResult(
             challenge_id=challenge.id,
             correct=graded.correct,
             correct_option_ids=graded.correct_option_ids,
@@ -463,6 +468,11 @@ class ReviewService:
             mastered=row.mastered,
             next_due_at=row.due_at,
         )
+        # Right or wrong, something due was reviewed. Only what was due counts,
+        # so answering the same question over and over is worth nothing.
+        if was_due and self.quests is not None:
+            await self.quests.track_quietly(user_id, QuestEvent(reviews=1), now)
+        return result
 
     async def _answered_item(
         self,

@@ -9,6 +9,7 @@ from app.models.game.daily_quest import (
     UserDailyActivityChest,
     UserDailyQuest,
 )
+from app.repository.review.review_repository import ReviewRepository
 
 QuestRow = tuple[UserDailyQuest, DailyQuestTemplate]
 
@@ -49,6 +50,12 @@ class DailyQuestRepository:
         )
         result = await self.db.execute(statement)
         return list(result.scalars().all())
+
+    async def reviews_due(self, user_id: str, now: datetime) -> int:
+        """How much the learner has to review, as the review card counts it."""
+        review = ReviewRepository(self.db)
+        mistakes, _, _ = await review.counts(user_id, now)
+        return mistakes + await review.count_due_items(user_id, now)
 
     # --- a player's day -------------------------------------------------------------
 

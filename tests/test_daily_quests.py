@@ -7,6 +7,7 @@ from app.services.game.daily_quests import (
     CHESTS,
     DAILY_SLOTS,
     MAX_ACTIVITY_POINTS,
+    MIN_REVIEWS_FOR_QUEST,
     POINTS_BY_DIFFICULTY,
     PVP_TYPES,
     QuestDifficulty,
@@ -72,7 +73,21 @@ def test_every_template_gets_drawn_sooner_or_later() -> None:
     for n in range(500):
         seen.update(spec.code for spec in _draw(f"user-{n}", date(2026, 9, 19)))
 
-    assert set(seen) == {spec.code for spec in QUEST_TEMPLATES}
+    drawable = {s.code for s in QUEST_TEMPLATES if s.quest_type is not QuestType.REVIEW}
+    assert set(seen) == drawable
+
+
+def test_reviews_due_turn_the_easy_quest_into_the_review_quest() -> None:
+    def draw(reviews_due: int) -> list:
+        rng = Random("alice:2026-09-19")  # noqa: S311
+        return pick_daily_quests(QUEST_TEMPLATES, rng, reviews_due=reviews_due)
+
+    plain, review = draw(MIN_REVIEWS_FOR_QUEST - 1), draw(MIN_REVIEWS_FOR_QUEST)
+
+    assert QuestType.REVIEW not in [spec.quest_type for spec in plain]
+    assert review[:3] == plain[:3]
+    assert review[3].quest_type is QuestType.REVIEW
+    assert sum(spec.activity_points for spec in review) == MAX_ACTIVITY_POINTS
 
 
 def test_a_thin_catalog_yields_fewer_quests_rather_than_looping() -> None:
