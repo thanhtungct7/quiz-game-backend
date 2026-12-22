@@ -2,6 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.content.lesson import Lesson
+from app.models.content.lesson_guide import LessonGuide
 from app.models.content.unit import Unit
 
 
@@ -41,6 +42,9 @@ class LessonRepository:
 
     async def get_by_id(self, lesson_id: str) -> Lesson | None:
         return await self.db.get(Lesson, lesson_id)
+
+    async def get_guide(self, lesson_id: str) -> LessonGuide | None:
+        return await self.db.get(LessonGuide, lesson_id)
 
     async def get_by_unit_and_order(self, unit_id: str, order_index: int) -> Lesson | None:
         statement = select(Lesson).where(

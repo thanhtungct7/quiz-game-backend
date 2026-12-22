@@ -39,6 +39,7 @@ from app.schemas.content.course_content import (
     UnitTreeRead,
     UnitUpdate,
 )
+from app.schemas.content.lesson_guide import LessonGuideRead
 
 _DIFFICULTIES = ("EASY", "MEDIUM", "HARD")
 _UNASSIGNED_TOPIC_NAME = "Chưa phân loại"
@@ -202,6 +203,13 @@ class CourseContentService:
         if lesson is None:
             raise LessonNotFoundError(lesson_id)
         return lesson
+
+    async def get_lesson_guide(self, lesson_id: str) -> LessonGuideRead:
+        """What to show before the lesson's battle; empty when there is nothing to teach."""
+        await self.get_lesson(lesson_id)
+        guide = await self.lessons.get_guide(lesson_id)
+        content = guide.content if guide is not None else {}
+        return LessonGuideRead(lesson_id=lesson_id, **content)
 
     async def update_lesson(self, lesson_id: str, data: LessonUpdate) -> Lesson:
         lesson = await self.get_lesson(lesson_id)

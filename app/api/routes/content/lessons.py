@@ -6,6 +6,7 @@ from app.api.dependencies import CourseContentServiceDependency, QuizServiceDepe
 from app.api.routes.content._content_errors import raise_content_http_error
 from app.core.exceptions import ApplicationError
 from app.schemas.content.course_content import ChallengePublicRead
+from app.schemas.content.lesson_guide import LessonGuideRead
 from app.schemas.content.quiz import QuizGenerateRequest, QuizSet
 from app.services.content.challenge_presenter import to_public_challenge
 
@@ -26,6 +27,17 @@ async def list_challenges(
     never be serialised in one response."""
     challenges = await service.list_challenges(lesson_id, limit=limit, offset=offset)
     return [to_public_challenge(challenge) for challenge in challenges]
+
+
+@router.get("/{lesson_id}/guide", response_model=LessonGuideRead)
+async def get_lesson_guide(
+    lesson_id: str, service: CourseContentServiceDependency
+) -> LessonGuideRead:
+    """The grammar tips and word cards shown before the lesson's battle."""
+    try:
+        return await service.get_lesson_guide(lesson_id)
+    except ApplicationError as exc:
+        raise_content_http_error(exc)
 
 
 @router.post("/{lesson_id}/quiz", response_model=QuizSet)

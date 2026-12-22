@@ -5,6 +5,7 @@ from app.models.content.challenge import Challenge
 from app.models.content.challenge_option import ChallengeOption
 from app.models.content.course import Course
 from app.models.content.lesson import Lesson
+from app.models.content.lesson_guide import LessonGuide
 from app.models.content.passage import Passage
 from app.models.content.topic import Topic
 from app.models.content.unit import Unit
@@ -82,6 +83,7 @@ __all__ = [
     "UserDailyQuest",
     "UserDailyActivityChest",
     "UserMistake",
+    "LessonGuide",
     "LessonRemediation",
     "LessonRemediationItem",
 ]
