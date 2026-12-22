@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 from app.models.content.challenge import ChallengeType
 from app.schemas.content.course_content import ChallengePublicRead
+from app.services.review.review_keys import ReviewKind
 
 
 class ReviewAnswerRequest(BaseModel):
@@ -13,6 +14,8 @@ class ReviewAnswerRequest(BaseModel):
     challenge_id: str
     selected_option_id: str | None = None
     selected_option_ids: list[str] | None = None
+    # Echoed from the session item, so an answer counts for what it was asked for.
+    review_key: str | None = None
 
 
 # --- remediation gate ---------------------------------------------------------
@@ -95,6 +98,8 @@ class ReviewSummary(BaseModel):
 class ReviewSessionItem(BaseModel):
     challenge: ChallengePublicRead
     box: int
+    kind: ReviewKind = ReviewKind.MISTAKE
+    review_key: str | None = None
 
 
 class ReviewSession(BaseModel):

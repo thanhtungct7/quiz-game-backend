@@ -1,6 +1,6 @@
 """The mistake notebook, its spaced-review queue and the post-battle gate.
 
-Three jobs, one table of mistakes underneath:
+Four jobs:
 
 * **The gate.** A battle won with wrong answers no longer completes its
   lesson: `settle_battle` opens a remediation holding every missed question,
@@ -9,7 +9,12 @@ Three jobs, one table of mistakes underneath:
   call a clean win makes, so the completion payout still happens exactly once.
 * **The notebook.** Every wrong answer -- in a battle, in a gate, in a review
   -- lands in `user_mistakes`, one row per question.
-* **The review.** The same rows are a Leitner queue (`leitner.py`).
+* **What was learnt.** Completing a lesson puts every word, phrase and grammar
+  point it taught into `review_items`, missed or not.
+* **The review.** Items and mistakes are both Leitner queues (`leitner.py`),
+  served as one session. An item is asked through a different question each
+  time (`review_keys.pick`). Once a word or phrase is an item it alone decides
+  when that word returns, and its notebook entries follow it.
 
 Correctness is always decided here with `grade()`, never taken from the client.
 """
@@ -30,6 +35,7 @@ from app.models.review.lesson_remediation import (
     LessonRemediationItem,
     RemediationStatus,
 )
+from app.models.review.review_item import ReviewItem
 from app.models.review.user_mistake import UserMistake
 from app.schemas.review.review import (
     MistakeFilter,
@@ -49,6 +55,12 @@ from app.schemas.review.review import (
 from app.services.content.challenge_presenter import to_public_challenge
 from app.services.content.grading import grade
 from app.services.review import leitner
+from app.services.review.review_keys import (
+    Candidate,
+    ReviewKind,
+    kind_of,
+    pick,
+)
 
 SESSION_DEFAULT = 20
 SESSION_MAX = 50
@@ -138,6 +150,65 @@ class ReviewService:
             row.mastered = False
             row.mastered_at = None
             row.last_wrong_at = now
+        await self._forget(user_id, challenges, now)
+
+    async def _forget(
+        self, user_id: str, challenges: Sequence[Challenge], now: datetime
+    ) -> None:
+        """Whatever the missed questions were about goes back to box 1 too."""
+        asked = {c.review_key: c.id for c in challenges if c.review_key is not None}
+        items = await self.review.list_items(user_id, list(asked))
+        for item in items:
+            item.wrong_count += 1
+            item.last_challenge_id = asked[item.review_key]
+            _reschedule(item, leitner.after_wrong(now), now)
+        await self._align_mistakes(user_id, items)
+
+    async def _align_mistakes(self, user_id: str, items: Sequence[ReviewItem]) -> None:
+        """Notebook entries about a reviewed word or phrase show its schedule."""
+        followed = {
+            item.review_key: item
+            for item in items
+            if kind_of(item.review_key) is not ReviewKind.GRAMMAR
+        }
+        for row, key in await self.review.list_mistakes_about(user_id, list(followed)):
+            item = followed[key]
+            row.box, row.due_at = item.box, item.due_at
+            row.mastered, row.mastered_at = item.mastered, item.mastered_at
+
+    async def _learn(self, user_id: str, lesson_id: str, missed_ids: set[str]) -> None:
+        """Start reviewing what a completed lesson taught.
+
+        Something already being reviewed keeps its schedule: meeting it again
+        in the next lesson minutes later is not a review.
+        """
+        now = self.clock()
+        asked: dict[str, list[str]] = {}
+        for challenge_id, key in await self.review.lesson_keys(lesson_id):
+            asked.setdefault(key, []).append(challenge_id)
+        known = {item.review_key for item in await self.review.list_items(user_id, list(asked))}
+        started: list[ReviewItem] = []
+        for key, challenge_ids in asked.items():
+            if key in known:
+                continue
+            missed = next((cid for cid in challenge_ids if cid in missed_ids), None)
+            schedule = leitner.after_learnt(missed is not None, now)
+            started.append(
+                ReviewItem(
+                    user_id=user_id,
+                    review_key=key,
+                    last_challenge_id=missed or challenge_ids[0],
+                    correct_count=0,
+                    wrong_count=0 if missed is None else 1,
+                    box=schedule.box,
+                    due_at=schedule.due_at,
+                    mastered=False,
+                    learned_at=now,
+                )
+            )
+        for item in started:
+            self.review.add(item)
+        await self._align_mistakes(user_id, started)
 
     async def settle_battle(
         self,
@@ -161,13 +232,14 @@ class ReviewService:
         await self._record_wrong(user_id, missed, now)
 
         gate: LessonRemediation | None = None
-        if won:
-            row = await self.progress.get_lesson_progress(user_id, lesson_id)
-            already_completed = row is not None and row.completed_at is not None
-            if not already_completed:
-                gate = await self.review.get_open_remediation(user_id, lesson_id)
-                if missed:
-                    gate = self._open_or_grow(gate, user_id, lesson_id, battle_id, missed)
+        row = await self.progress.get_lesson_progress(user_id, lesson_id)
+        already_completed = row is not None and row.completed_at is not None
+        if won and not already_completed:
+            gate = await self.review.get_open_remediation(user_id, lesson_id)
+            if missed:
+                gate = self._open_or_grow(gate, user_id, lesson_id, battle_id, missed)
+        if already_completed or (won and gate is None):
+            await self._learn(user_id, lesson_id, {c.id for c in missed})
         await self.review.commit()
         return _brief(gate) if gate is not None else None
 
@@ -277,6 +349,7 @@ class ReviewService:
         """
         gate.status = RemediationStatus.COMPLETED
         gate.completed_at = self.clock()
+        await self._learn(gate.user_id, gate.lesson_id, {i.challenge_id for i in gate.items})
         await self.complete_lesson(gate.user_id, gate.lesson_id)
         await self.review.commit()
 
@@ -311,46 +384,65 @@ class ReviewService:
     # --- spaced review ----------------------------------------------------------
 
     async def summary(self, user_id: str) -> ReviewSummary:
-        due, active, mastered = await self.review.counts(user_id, self.clock())
+        now = self.clock()
+        due, active, mastered = await self.review.counts(user_id, now)
         return ReviewSummary(
-            due_count=due,
+            due_count=due + await self.review.count_due_items(user_id, now),
             active_count=active,
             mastered_count=mastered,
             open_remediations=await self.review.count_open_remediations(user_id),
         )
 
     async def due_session(self, user_id: str, limit: int = SESSION_DEFAULT) -> ReviewSession:
+        """The most overdue items and mistakes together, each with its question."""
         now = self.clock()
+        size = max(1, min(limit, SESSION_MAX))
+        locked = await self.locked_ids(user_id)
         due, _, _ = await self.review.counts(user_id, now)
-        rows = await self.review.list_due(
-            user_id,
-            now,
-            limit=max(1, min(limit, SESSION_MAX)),
-            exclude=await self.locked_ids(user_id),
-        )
+        mistakes = await self.review.list_due(user_id, now, limit=size, exclude=locked)
+        items = await self.review.list_due_items(user_id, now, limit=size)
+        due_rows: list[UserMistake | ReviewItem] = [*mistakes, *items]
+        queue = sorted(due_rows, key=lambda row: row.due_at or now)[:size]
+
+        candidates: dict[str, list[Candidate]] = {}
+        for candidate in await self.review.candidates(
+            user_id, [row.review_key for row in queue if isinstance(row, ReviewItem)]
+        ):
+            candidates.setdefault(candidate.review_key, []).append(candidate)
+        taken = locked | {row.challenge_id for row in queue if isinstance(row, UserMistake)}
+        chosen: list[tuple[str, UserMistake | ReviewItem]] = []
+        for row in queue:
+            if isinstance(row, UserMistake):
+                chosen.append((row.challenge_id, row))
+                continue
+            picked = pick(candidates.get(row.review_key, []), row.last_challenge_id, taken)
+            if picked is not None:
+                chosen.append((picked, row))
+
         challenges = {
-            c.id: c for c in await self.challenges.list_by_ids([r.challenge_id for r in rows])
+            c.id: c for c in await self.challenges.list_by_ids([cid for cid, _ in chosen])
         }
         return ReviewSession(
-            due_count=due,
+            due_count=due + await self.review.count_due_items(user_id, now),
             items=[
-                ReviewSessionItem(
-                    challenge=to_public_challenge(challenges[r.challenge_id]), box=r.box
-                )
-                for r in rows
-                if r.challenge_id in challenges
+                _session_item(challenges[challenge_id], row)
+                for challenge_id, row in chosen
+                if challenge_id in challenges
             ],
         )
 
     async def answer_review(self, user_id: str, answer: ReviewAnswerRequest) -> ReviewAnswerResult:
-        row = await self.review.get_mistake(user_id, answer.challenge_id)
+        challenge = await self._unlocked_challenge(user_id, answer.challenge_id)
+        mistake = await self.review.get_mistake(user_id, answer.challenge_id)
+        row = await self._answered_item(user_id, challenge, answer, mistake) or mistake
         if row is None:
             raise MistakeNotFoundError(answer.challenge_id)
-        challenge = await self._unlocked_challenge(user_id, answer.challenge_id)
         graded = grade(challenge, answer.selected_option_id, answer.selected_option_ids)
 
         now = self.clock()
-        if graded.correct:
+        if isinstance(row, ReviewItem):
+            await self._review_item(row, challenge, graded.correct, now)
+        elif graded.correct:
             schedule = leitner.after_review_correct(row.box, now)
             row.correct_review_count += 1
             row.box = schedule.box
@@ -372,12 +464,62 @@ class ReviewService:
             next_due_at=row.due_at,
         )
 
+    async def _answered_item(
+        self,
+        user_id: str,
+        challenge: Challenge,
+        answer: ReviewAnswerRequest,
+        mistake: UserMistake | None,
+    ) -> ReviewItem | None:
+        """The item this answer counts for, or None when it is for the mistake.
+
+        A word or phrase under review always takes it. A grammar point shares
+        its questions with the notebook, so there the session's own key decides.
+        """
+        key = challenge.review_key
+        if key is None:
+            return None
+        if (
+            kind_of(key) is ReviewKind.GRAMMAR
+            and mistake is not None
+            and answer.review_key != key
+        ):
+            return None
+        return next(iter(await self.review.list_items(user_id, [key])), None)
+
+    async def _review_item(
+        self, item: ReviewItem, challenge: Challenge, correct: bool, now: datetime
+    ) -> None:
+        if not correct:
+            await self._record_wrong(item.user_id, [challenge], now)
+            return
+        # Answered again before it is due (a resend, a second device): the
+        # answer is graded but proves nothing new, so the schedule stands.
+        if not leitner.is_due(item.due_at, item.mastered, now):
+            return
+        item.correct_count += 1
+        item.last_challenge_id = challenge.id
+        _reschedule(item, leitner.after_review_correct(item.box, now), now)
+        await self._align_mistakes(item.user_id, [item])
+
 
 class ReviewStore(Protocol):
     """What the service needs from `ReviewRepository` -- a fake in tests."""
 
     async def commit(self) -> None: ...
-    def add(self, row: UserMistake | LessonRemediation | LessonRemediationItem) -> None: ...
+    def add(
+        self, row: UserMistake | ReviewItem | LessonRemediation | LessonRemediationItem
+    ) -> None: ...
+    async def lesson_keys(self, lesson_id: str) -> list[tuple[str, str]]: ...
+    async def list_items(self, user_id: str, review_keys: list[str]) -> list[ReviewItem]: ...
+    async def list_due_items(
+        self, user_id: str, now: datetime, *, limit: int
+    ) -> list[ReviewItem]: ...
+    async def count_due_items(self, user_id: str, now: datetime) -> int: ...
+    async def candidates(self, user_id: str, review_keys: list[str]) -> list[Candidate]: ...
+    async def list_mistakes_about(
+        self, user_id: str, review_keys: list[str]
+    ) -> list[tuple[UserMistake, str]]: ...
     async def list_mistakes_for(
         self, user_id: str, challenge_ids: list[str]
     ) -> list[UserMistake]: ...
@@ -394,6 +536,23 @@ class ReviewStore(Protocol):
     ) -> LessonRemediation | None: ...
     async def list_open_remediations(self, user_id: str) -> list[LessonRemediation]: ...
     async def count_open_remediations(self, user_id: str) -> int: ...
+
+
+def _reschedule(item: ReviewItem, schedule: leitner.Schedule, now: datetime) -> None:
+    item.box, item.due_at = schedule.box, schedule.due_at
+    item.mastered = schedule.mastered
+    item.mastered_at = now if schedule.mastered else None
+    item.last_reviewed_at = now
+
+
+def _session_item(challenge: Challenge, row: UserMistake | ReviewItem) -> ReviewSessionItem:
+    key = row.review_key if isinstance(row, ReviewItem) else None
+    return ReviewSessionItem(
+        challenge=to_public_challenge(challenge),
+        box=row.box,
+        kind=ReviewKind.MISTAKE if key is None else kind_of(key),
+        review_key=key,
+    )
 
 
 def _remaining(gate: LessonRemediation) -> int:

@@ -20,8 +20,14 @@ from app.models.review.lesson_remediation import (
     LessonRemediationItem,
     RemediationStatus,
 )
+from app.models.review.review_item import ReviewItem
 from app.models.review.user_mistake import UserMistake
 from app.schemas.review.review import MistakeFilter, ReviewAnswerRequest
+from app.services.review.review_keys import (
+    Candidate,
+    ReviewKind,
+    pick,
+)
 from app.services.review.review_service import ReviewService
 
 USER = "alice"
@@ -29,7 +35,15 @@ LESSON = "lesson-1"
 NOW = datetime(2026, 12, 21, 8, 0, tzinfo=UTC)
 
 
-def _challenge(challenge_id: str, lesson_id: str = LESSON) -> Challenge:
+def _morning(now: datetime, days: int) -> datetime:
+    """Midnight in Vietnam (17:00 UTC), `days` after the day of `now`, for a
+    `now` earlier than that in UTC -- as every one here is."""
+    return now.replace(hour=17, minute=0) + timedelta(days=days - 1)
+
+
+def _challenge(
+    challenge_id: str, lesson_id: str = LESSON, review_key: str | None = None
+) -> Challenge:
     challenge = Challenge(
         id=challenge_id,
         lesson_id=lesson_id,
@@ -38,6 +52,7 @@ def _challenge(challenge_id: str, lesson_id: str = LESSON) -> Challenge:
         explanation=f"because {challenge_id}",
         difficulty=ChallengeDifficulty.EASY,
         order_index=1,
+        review_key=review_key,
         options=[
             ChallengeOption(id=f"{challenge_id}-a", text="A", correct=True, order_index=1),
             ChallengeOption(id=f"{challenge_id}-b", text="B", correct=False, order_index=2),
@@ -80,7 +95,9 @@ class FakeProgress:
 
 
 class FakeStore:
-    def __init__(self) -> None:
+    def __init__(self, keys: dict[str, str] | None = None) -> None:
+        self.keys = keys or {}
+        self.items: list[ReviewItem] = []
         self.mistakes: list[UserMistake] = []
         self.gates: list[LessonRemediation] = []
         self.commits = 0
@@ -93,6 +110,42 @@ class FakeStore:
             self.mistakes.append(row)
         elif isinstance(row, LessonRemediation):
             self.gates.append(row)
+        elif isinstance(row, ReviewItem):
+            self.items.append(row)
+
+    async def lesson_keys(self, lesson_id: str) -> list[tuple[str, str]]:
+        return list(self.keys.items())
+
+    async def list_items(self, user_id: str, review_keys: list[str]) -> list[ReviewItem]:
+        return [i for i in self.items if i.review_key in review_keys]
+
+    async def list_due_items(
+        self, user_id: str, now: datetime, *, limit: int
+    ) -> list[ReviewItem]:
+        return [i for i in self.items if i.due_at is not None and i.due_at <= now][:limit]
+
+    async def count_due_items(self, user_id: str, now: datetime) -> int:
+        return len(await self.list_due_items(user_id, now, limit=1000))
+
+    async def candidates(self, user_id: str, review_keys: list[str]) -> list[Candidate]:
+        return [
+            Candidate(c, k, False)
+            for c, k in self.keys.items()
+            if k in review_keys
+        ]
+
+    async def list_mistakes_about(
+        self, user_id: str, review_keys: list[str]
+    ) -> list[tuple[UserMistake, str]]:
+        return [
+            (m, self.keys[m.challenge_id])
+            for m in self.mistakes
+            if self.keys.get(m.challenge_id) in review_keys
+        ]
+
+    def followed(self, mistake: UserMistake) -> bool:
+        key = self.keys.get(mistake.challenge_id, "grammar:")
+        return not key.startswith("grammar:") and any(i.review_key == key for i in self.items)
 
     async def list_mistakes_for(self, user_id: str, challenge_ids: list[str]) -> list[UserMistake]:
         return [
@@ -128,13 +181,21 @@ class FakeStore:
             and m.due_at is not None
             and m.due_at <= now
             and m.challenge_id not in exclude
+            and not self.followed(m)
         ]
         due.sort(key=lambda m: m.due_at or now)
         return due[:limit]
 
     async def counts(self, user_id: str, now: datetime) -> tuple[int, int, int]:
         mine = [m for m in self.mistakes if m.user_id == user_id]
-        due = sum(1 for m in mine if not m.mastered and m.due_at is not None and m.due_at <= now)
+        due = sum(
+            1
+            for m in mine
+            if not m.mastered
+            and m.due_at is not None
+            and m.due_at <= now
+            and not self.followed(m)
+        )
         return due, sum(1 for m in mine if not m.mastered), sum(1 for m in mine if m.mastered)
 
     async def get_open_remediation(self, user_id: str, lesson_id: str) -> LessonRemediation | None:
@@ -159,9 +220,14 @@ class FakeStore:
 
 
 class Harness:
-    def __init__(self, challenge_ids: list[str], locked: set[str] | None = None) -> None:
+    def __init__(
+        self,
+        challenge_ids: list[str],
+        locked: set[str] | None = None,
+        keys: dict[str, str] | None = None,
+    ) -> None:
         self.now = NOW
-        self.store = FakeStore()
+        self.store = FakeStore(keys)
         self.progress = FakeProgress()
         self.completed: list[tuple[str, str]] = []
         self.locked = locked or set()
@@ -175,7 +241,9 @@ class Harness:
 
         self.service = ReviewService(
             review=self.store,
-            challenges=FakeChallenges([_challenge(cid) for cid in challenge_ids]),
+            challenges=FakeChallenges(
+                [_challenge(cid, review_key=self.store.keys.get(cid)) for cid in challenge_ids]
+            ),
             progress=self.progress,
             complete_lesson=complete,
             locked_ids=locked_ids,
@@ -390,7 +458,7 @@ async def test_a_right_review_moves_the_question_up_a_box() -> None:
     result = await h.service.answer_review(USER, _right("q1"))
 
     assert (result.correct, result.box, result.mastered) == (True, 2, False)
-    assert result.next_due_at == h.now + timedelta(days=3)
+    assert result.next_due_at == _morning(h.now, 3)
 
 
 async def test_a_wrong_review_drops_the_question_to_box_one() -> None:
@@ -401,7 +469,7 @@ async def test_a_wrong_review_drops_the_question_to_box_one() -> None:
     result = await h.service.answer_review(USER, _wrong("q1"))
 
     assert (result.correct, result.box) == (False, 1)
-    assert result.next_due_at == h.now + timedelta(days=1)
+    assert result.next_due_at == _morning(h.now, 1)
     assert h.mistake("q1").wrong_count == 2
     assert result.explanation == "because q1"
 
@@ -422,9 +490,9 @@ async def test_a_right_review_in_the_last_box_masters_the_question() -> None:
 async def test_the_session_takes_the_longest_overdue_first_and_skips_locked() -> None:
     h = Harness(["q1", "q2", "q3"], locked={"q2"})
     for offset, cid in enumerate(["q3", "q2", "q1"]):
-        h.now = NOW + timedelta(hours=offset)
+        h.now = NOW + timedelta(days=offset)
         await h.service.settle_battle(USER, LESSON, f"b{offset}", [cid], won=False)
-    h.now = NOW + timedelta(days=2)
+    h.now = NOW + timedelta(days=4)
 
     session = await h.service.due_session(USER, limit=20)
 
@@ -443,3 +511,106 @@ async def test_the_gate_items_keep_their_order() -> None:
     gate = h.store.gates[0]
     assert [(i.challenge_id, i.position) for i in gate.items] == [("q3", 0), ("q1", 1), ("q2", 2)]
     assert all(isinstance(i, LessonRemediationItem) for i in gate.items)
+
+
+# --- reviewing what was learnt ----------------------------------------------------
+
+WORDS = {"w1-pic": "word:1", "w1-def": "word:1", "w2-pic": "word:2"}
+GRAMMAR = {"g1": "grammar:can", "g2": "grammar:can"}
+
+
+def _items(harness: Harness) -> dict[str, tuple[int, datetime | None]]:
+    return {i.review_key: (i.box, i.due_at) for i in harness.store.items}
+
+
+async def test_a_clean_win_schedules_everything_the_lesson_taught() -> None:
+    harness = Harness(list(WORDS), keys=WORDS)
+    await harness.service.settle_battle(USER, LESSON, "b", [], won=True)
+    in_three_days = _morning(NOW, 3)
+    assert _items(harness) == {"word:1": (2, in_three_days), "word:2": (2, in_three_days)}
+
+
+async def test_a_lost_battle_teaches_nothing_yet() -> None:
+    harness = Harness(list(WORDS), keys=WORDS)
+    await harness.service.settle_battle(USER, LESSON, "b", ["w1-pic"], won=False)
+    assert harness.store.items == []
+
+
+async def test_what_was_missed_comes_back_sooner_once_the_gate_is_passed() -> None:
+    harness = Harness(list(WORDS), keys=WORDS)
+    await harness.service.settle_battle(USER, LESSON, "b", ["w1-pic"], won=True)
+    assert harness.store.items == []
+    await harness.service.answer_remediation(USER, LESSON, _right("w1-pic"))
+    assert _items(harness) == {
+        "word:1": (1, _morning(NOW, 1)),
+        "word:2": (2, _morning(NOW, 3)),
+    }
+
+
+async def test_a_word_is_asked_another_way_and_only_once() -> None:
+    harness = Harness(list(WORDS), keys=WORDS)
+    await harness.service.settle_battle(USER, LESSON, "b", ["w1-pic"], won=True)
+    await harness.service.answer_remediation(USER, LESSON, _right("w1-pic"))
+    harness.now = NOW + timedelta(days=1)
+
+    session = await harness.service.due_session(USER)
+    assert [(i.challenge.id, i.kind) for i in session.items] == [("w1-def", ReviewKind.WORD)]
+    assert session.due_count == 1 == (await harness.service.summary(USER)).due_count
+
+    result = await harness.service.answer_review(USER, _right("w1-def"))
+    assert (result.box, result.next_due_at) == (2, _morning(harness.now, 3))
+    # The notebook entry follows the word instead of staying behind in box 1.
+    assert harness.mistake("w1-pic").box == 2
+
+
+async def test_answering_an_item_again_before_it_is_due_does_not_promote_it() -> None:
+    harness = Harness(list(WORDS), keys=WORDS)
+    await harness.service.settle_battle(USER, LESSON, "b", [], won=True)
+    result = await harness.service.answer_review(USER, _right("w1-def"))
+    assert (result.correct, result.box) == (True, 2)
+
+
+async def test_forgetting_an_item_sends_it_back_and_into_the_notebook() -> None:
+    harness = Harness(list(WORDS), keys=WORDS)
+    await harness.service.settle_battle(USER, LESSON, "b", [], won=True)
+    harness.now = NOW + timedelta(days=3)
+    result = await harness.service.answer_review(USER, _wrong("w1-def"))
+    assert (result.box, result.next_due_at) == (1, _morning(harness.now, 1))
+    assert harness.mistake("w1-def").wrong_count == 1
+
+
+async def test_a_learnt_word_met_again_keeps_its_schedule() -> None:
+    harness = Harness(list(WORDS), keys=WORDS)
+    await harness.service.settle_battle(USER, LESSON, "b", [], won=True)
+    harness.now = NOW + timedelta(hours=1)
+    await harness.service.settle_battle(USER, "lesson-2", "b2", [], won=True)
+    assert _items(harness)["word:1"] == (2, _morning(NOW, 3))
+
+
+async def test_a_grammar_mistake_and_its_point_are_reviewed_separately() -> None:
+    harness = Harness(list(GRAMMAR), keys=GRAMMAR)
+    await harness.service.settle_battle(USER, LESSON, "b", ["g1"], won=True)
+    await harness.service.answer_remediation(USER, LESSON, _right("g1"))
+    harness.now = NOW + timedelta(days=1)
+
+    session = await harness.service.due_session(USER)
+    assert [(i.challenge.id, i.kind) for i in session.items] == [
+        ("g1", ReviewKind.MISTAKE),
+        ("g2", ReviewKind.GRAMMAR),
+    ]
+    await harness.service.answer_review(USER, _right("g1"))
+    assert harness.mistake("g1").box == 2
+    assert _items(harness)["grammar:can"][0] == 1
+    answer = _right("g2").model_copy(update={"review_key": "grammar:can"})
+    await harness.service.answer_review(USER, answer)
+    assert _items(harness)["grammar:can"][0] == 2
+
+
+def test_pick_goes_round_every_question_before_repeating() -> None:
+    pool = [Candidate(c, "k", False) for c in "bca"] + [Candidate("d", "k", True)]
+    asked: list[str | None] = [None]
+    for _ in range(4):
+        asked.append(pick(pool, asked[-1], set()))
+    assert asked[1:] == ["a", "b", "c", "a"]
+    assert pick(pool, None, {"a", "b", "c"}) == "d"
+    assert pick([], None, set()) is None

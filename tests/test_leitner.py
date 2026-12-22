@@ -13,10 +13,20 @@ from app.services.review.leitner import (
 NOW = datetime(2026, 12, 21, 8, 0, tzinfo=UTC)
 
 
+def morning(days: int) -> datetime:
+    """Midnight in Vietnam, `days` after NOW's day."""
+    return datetime(2026, 12, 20, 17, 0, tzinfo=UTC) + timedelta(days=days)
+
+
+def test_studying_late_at_night_is_still_due_the_next_morning() -> None:
+    assert after_wrong(datetime(2026, 12, 21, 16, 59, tzinfo=UTC)).due_at == morning(1)
+    assert after_wrong(datetime(2026, 12, 21, 17, 0, tzinfo=UTC)).due_at == morning(2)
+
+
 def test_wrong_answer_goes_to_box_one_due_tomorrow() -> None:
     schedule = after_wrong(NOW)
     assert schedule.box == 1
-    assert schedule.due_at == NOW + timedelta(days=1)
+    assert schedule.due_at == morning(1)
     assert schedule.mastered is False
 
 
@@ -24,7 +34,7 @@ def test_wrong_answer_goes_to_box_one_due_tomorrow() -> None:
 def test_right_answer_moves_up_one_box(box: int, expected_box: int) -> None:
     schedule = after_review_correct(box, NOW)
     assert schedule.box == expected_box
-    assert schedule.due_at == NOW + timedelta(days=INTERVAL_DAYS[expected_box])
+    assert schedule.due_at == morning(INTERVAL_DAYS[expected_box])
     assert schedule.mastered is False
 
 
