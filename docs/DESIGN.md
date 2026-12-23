@@ -25,7 +25,8 @@ After changing Python dependencies, update the existing Conda environment with:
 conda env update -n backend -f environment.yml
 ```
 
-Open `http://127.0.0.1:8000/docs` in development.
+Open `http://127.0.0.1:8000/docs` in development. It is hidden in staging and production,
+and whenever `ALLOWED_HOSTS` names a public host such as an ngrok tunnel.
 
 ## Run with Docker
 
@@ -45,7 +46,9 @@ documentation is then disabled.
 | --- | --- | --- |
 | GET | `/api/v1/health/live` | Process liveness |
 | GET | `/api/v1/health/ready` | Database readiness |
-| POST | `/api/v1/auth/register` | Register with email/password |
+| POST | `/api/v1/auth/register` | Register with email/password; mails a verification code |
+| POST | `/api/v1/auth/verify-email` | Email, password and mailed code; signs in |
+| POST | `/api/v1/auth/resend-verification` | Mail a new code |
 | POST | `/api/v1/auth/login` | Get an access and refresh token pair |
 | POST | `/api/v1/auth/refresh` | Rotate a refresh token and get a new token pair |
 | POST | `/api/v1/auth/logout` | Revoke a refresh token |
@@ -95,10 +98,28 @@ requesting a new one revokes the previous one. Consuming it revokes every refres
 token the user has: a reset is what someone does when they suspect a compromise,
 so no session may survive it.
 
-`PASSWORD_RESET_URL` is the link the email points at. The Android app registers
-`quizgame://reset-password`, so the emailed link opens the reset screen on the
-phone directly; the app also accepts the token pasted by hand, for a mailbox read
-on a desktop. Any URL shape works — the token is appended as `?token=...`.
+The email carries a six-digit code and no link, and no deep link opens the reset
+screen: any page or app can fire a private scheme like `quizgame://`, and any app
+can register it. The table holds an HMAC of the code keyed with `SECRET_KEY`,
+because a plain hash of six digits is undone by trying them all. Five wrong tries
+burn a code, and every refusal reads the same, whether the address is unknown, the
+code is wrong or it has expired.
+
+## Email verification
+
+`POST /auth/register` answers `202` and mails a six-digit code, stored like a reset
+code: keyed hash, 15 minutes, five tries. Until `POST /auth/verify-email` accepts it
+the account has no session, `/auth/login` answers `403` to the right password (and
+mails a code if none is live), and its older sessions cannot be refreshed.
+
+`verify-email` wants the password as well as the code. Registering again over an
+unverified account replaces its password, so a stranger can do it to someone halfway
+through signing up; the code then reaches the real owner, whose own password no
+longer matches, and the stranger's never gets activated.
+
+If the owner of an unverified address (`users.email_verified_at` is null) signs in with
+Google, they take the account over: its password and sessions are dropped. A
+verified account or an admin is never taken over that way and answers `409`.
 
 Development mail goes to the Mailpit service in `compose.yaml`; read it at
 `http://localhost:8025`.
@@ -291,6 +312,17 @@ a small head start in the next match — up to +15 health and +10 opening mana �
 capped deliberately low, so it rewards the habit without making a long-running
 account unbeatable.
 
+`day_streak` is only rewritten by activity (`streak.streak_after`), so the
+column outlives the streak it describes: nothing runs at midnight to break one.
+Every read therefore goes through `player_card.live_day_streak`, which answers
+zero once the last active day is older than yesterday — yesterday still counts,
+because the day is not over. That one rule covers the card, the learn header,
+the achievement bars and the buff a fight is resolved on, so a lapsed streak
+cannot be shown on one screen and gone from another. `best_day_streak` is a
+record and never decays. `GET /profile/me` also publishes `last_active_date`
+(private half only), which is what lets a client tell "studied today" from "the
+streak is alive and today is still owed" — `day_streak` reads the same on both.
+
 Every finished match rolls a chest. Equipment moves the same three numbers a
 class moves and nothing else, and the whole three-slot set is capped at +20
 health, +150 damage permille and +15 mana. Skins and cards carry no bonus at
@@ -310,11 +342,13 @@ Rollover rides on the housekeeping sweep that already runs every minute, so
 seasons need no scheduler of their own. `GET /duo/leaderboard` serves the
 current season by default; `?season=all_time` serves the never-reset board.
 
-Matches run over a single WebSocket. Because a handshake cannot carry an
-`Authorization` header, the access token goes in the query string:
+Matches run over a single WebSocket. The access token goes in the handshake's
+`Authorization` header; one in the query string is refused, because URLs end up in
+proxy logs:
 
 ```
-ws://host/api/v1/duo/ws?token=<access-token>
+ws://host/api/v1/duo/ws
+Authorization: Bearer <access-token>
 ```
 
 Every frame in both directions is `{"type": "<name>", "data": {...}}`.
@@ -474,7 +508,8 @@ season ladder.
 ### Protocol
 
 ```
-ws://host/api/v1/battles/ws?token=<access-token>
+ws://host/api/v1/battles/ws
+Authorization: Bearer <access-token>
 ```
 
 Frames are `{"type": "<name>", "data": {...}}`, as in duo, but the events and

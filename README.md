@@ -14,8 +14,8 @@ không thể tự sửa điểm hay phần thưởng.
 
 ## Tính năng (Features)
 
-- **Xác thực**: đăng ký/đăng nhập email + mật khẩu (Argon2), đăng nhập Google, JWT access +
-  refresh token có xoay vòng, quên mật khẩu qua email (link mở thẳng app `quizgame://`).
+- **Xác thực**: đăng ký (xác minh email bằng mã 6 số)/đăng nhập email + mật khẩu (Argon2), đăng nhập Google, JWT access +
+  refresh token có xoay vòng, quên mật khẩu bằng mã 6 số gửi qua email.
 - **Lộ trình học**: ngân hàng câu hỏi TOEIC xếp thành 60 chặng theo 5 mức điểm (250 → 990),
   xen kẽ các chặng từ vựng *4000 Essential English Words* (câu chọn hình, định nghĩa, ví dụ).
   Cây khoá học trả về trong một lần gọi, có ETag để cache.
@@ -104,15 +104,18 @@ Ví dụ gọi API cơ bản:
 # Đăng nhập, lấy token
 curl -X POST http://127.0.0.1:8000/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email": "admin@quizgame.dev", "password": "admin123"}'
+  -d '{"email": "<FIRST_ADMIN_EMAIL>", "password": "<FIRST_ADMIN_PASSWORD>"}'
 
 # Gọi API cần đăng nhập
 curl http://127.0.0.1:8000/api/v1/profile/me \
   -H "Authorization: Bearer <access_token>"
 ```
 
-WebSocket nhận token qua query string, ví dụ `ws://127.0.0.1:8000/api/v1/duo/ws?token=<access_token>`.
-Có sẵn script kiểm thử nhanh luồng đấu khi máy chủ đang chạy:
+WebSocket (`ws://127.0.0.1:8000/api/v1/duo/ws`) nhận token qua header `Authorization: Bearer <access_token>` của
+handshake; token trên URL bị từ chối.
+
+Có sẵn script kiểm thử nhanh luồng đấu khi máy chủ đang chạy. Máy chủ phải gửi mail vào Mailpit
+(`SMTP_HOST=mailpit`), vì script đọc mã xác minh ở đó:
 
 ```bash
 python -m scripts.duo_smoke     # đấu 1v1
@@ -160,20 +163,28 @@ Mọi cấu hình đọc từ file `.env` (mẫu đầy đủ trong `.env.exampl
 
 | Biến | Ý nghĩa |
 | --- | --- |
-| `ENVIRONMENT` | `development` / `staging` / `production`. Ở `production` tài liệu API bị tắt |
-| `SECRET_KEY` | Khoá ký JWT. Tạo bằng `openssl rand -hex 32`, **bắt buộc đổi khi triển khai** |
+| `ENVIRONMENT` | `development` / `staging` / `production`. Tài liệu API bị tắt ở `staging`/`production`, và cả khi `ALLOWED_HOSTS` có tên miền công khai |
+| `SECRET_KEY` | Khoá ký JWT. Tạo bằng `openssl rand -hex 32`, **bắt buộc đổi** trước khi mở server ra ngoài, kể cả qua ngrok: còn khóa mẫu thì server không khởi động |
 | `DATABASE_URL` | Chuỗi kết nối PostgreSQL, dạng `postgresql+asyncpg://user:pass@host:5432/db` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES`, `REFRESH_TOKEN_EXPIRE_DAYS` | Thời hạn token |
 | `CORS_ORIGINS`, `ALLOWED_HOSTS` | Danh sách JSON. Tên miền ngrok hoặc IP LAN mà app gọi tới phải có trong `ALLOWED_HOSTS` |
 | `GOOGLE_WEB_CLIENT_ID` | OAuth client loại *Web*, trùng với `GOOGLE_WEB_CLIENT_ID` bên app Android |
-| `PASSWORD_RESET_URL` | Link trong email đặt lại mật khẩu (mặc định `quizgame://reset-password`) |
-| `FIRST_ADMIN_EMAIL`, `FIRST_ADMIN_PASSWORD`, `FIRST_ADMIN_USERNAME` | Tạo sẵn một admin khi khởi động (để trống thì bỏ qua) |
+| `FIRST_ADMIN_EMAIL`, `FIRST_ADMIN_PASSWORD`, `FIRST_ADMIN_USERNAME` | Tạo sẵn một admin khi khởi động (để trống thì bỏ qua). Admin đã tồn tại thì không bị sửa: đổi mật khẩu xong phải chạy lệnh dưới bảng |
 | `SMTP_*` | Máy chủ gửi mail. Dev dùng Mailpit (`localhost:1025`, xem thư tại `http://localhost:8025`) |
 | `GOOGLE_DRIVE_*` | Lưu ảnh đại diện trên Drive. Lấy refresh token bằng `python -m scripts.google_drive_authorize <client_secret.json>`; để trống thì ảnh lưu tạm trong bộ nhớ |
 | `FIREBASE_CREDENTIALS_FILE` | Đường dẫn file service account Firebase (để ngoài repo). Để trống thì thông báo chỉ được ghi log |
 | `STREAK_REMINDER_HOUR` | Giờ (giờ Việt Nam) bắt đầu nhắc người chưa học trong ngày |
+| `REVIEW_REMINDER_HOUR` | Giờ (giờ Việt Nam) bắt đầu nhắc người có từ, ngữ pháp đến hạn ôn |
 | `DEEPSEEK_API_KEY`, `DEEPSEEK_*` | Khoá và model cho hội thoại AI. Để trống thì `/conversations` trả `503` |
 | `RATE_LIMIT_ENABLED`, `TRUSTED_PROXIES` | Giới hạn tần suất gọi API và danh sách proxy tin cậy |
+
+Đổi mật khẩu của admin đã có theo `FIRST_ADMIN_PASSWORD` trong `.env`:
+
+```bash
+python -m scripts.reset_admin_password
+# hoặc khi chạy bằng Docker (PowerShell):
+docker compose run --rm -v "${PWD}/scripts:/app/scripts" api python -m scripts.reset_admin_password
+```
 
 > Máy chủ giữ trạng thái trận đấu trong bộ nhớ tiến trình, nên chỉ chạy **một worker**
 > Uvicorn. Không commit file `.env`, `client_secret_*.json` hay khoá Firebase lên Git.
