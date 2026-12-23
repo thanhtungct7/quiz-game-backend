@@ -1,17 +1,21 @@
 from typing import NoReturn
 
+import httpx
 import pytest
 from fastapi import BackgroundTasks, HTTPException, status
 from pydantic import ValidationError
 
+from app.api.dependencies import get_auth_service
 from app.api.routes.auth.auth import forgot_password, google_login, reset_password
 from app.core.exceptions import (
     AccountLinkRequiredError,
+    EmailNotVerifiedError,
     GoogleAuthUnavailableError,
     InactiveUserError,
     InvalidGoogleTokenError,
     InvalidPasswordResetTokenError,
 )
+from app.main import app
 from app.schemas.auth.auth import (
     ForgotPasswordRequest,
     GoogleLoginRequest,
@@ -123,3 +127,35 @@ def test_reset_password_rejects_codes_other_than_six_digits(code: str) -> None:
         ResetPasswordRequest(
             email="player@example.com", code=code, new_password="brand-new-password"  # noqa: S106
         )
+
+
+class UnverifiedAuthService:
+    def __init__(self) -> None:
+        self.mailed = False
+
+    async def login(
+        self, *, email: str, password: str, background_tasks: BackgroundTasks
+    ) -> NoReturn:
+        background_tasks.add_task(self._mail)
+        raise EmailNotVerifiedError("Email is not verified")
+
+    async def _mail(self) -> None:
+        self.mailed = True
+
+
+async def test_signing_in_unverified_answers_403_and_still_mails_the_code() -> None:
+    """An `HTTPException` would drop the background task, and with it the mail."""
+    service = UnverifiedAuthService()
+    app.dependency_overrides[get_auth_service] = lambda: service
+    try:
+        transport = httpx.ASGITransport(app=app, client=("203.0.113.77", 5000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/v1/auth/login", json={"email": "u@example.com", "password": "secret-pass"}
+            )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Email is not verified"}
+    assert service.mailed

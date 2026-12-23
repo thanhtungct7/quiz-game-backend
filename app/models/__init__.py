@@ -1,3 +1,4 @@
+from app.models.auth.email_verification_code import EmailVerificationCode
 from app.models.auth.password_reset_token import PasswordResetToken
 from app.models.auth.refresh_token import RefreshToken
 from app.models.auth.user import User
@@ -43,6 +44,7 @@ from app.models.review.review_item import ReviewItem
 from app.models.review.user_mistake import UserMistake
 
 __all__ = [
+    "EmailVerificationCode",
     "User",
     "RefreshToken",
     "ReviewItem",

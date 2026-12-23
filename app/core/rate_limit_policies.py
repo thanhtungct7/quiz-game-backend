@@ -17,6 +17,10 @@ GLOBAL_PER_IP = RateLimit(limit=600, window_seconds=MINUTE)
 LOGIN_PER_IP = RateLimit(limit=10, window_seconds=MINUTE)
 LOGIN_PER_EMAIL = RateLimit(limit=5, window_seconds=5 * MINUTE)
 REGISTER_PER_IP = RateLimit(limit=5, window_seconds=HOUR)
+# Registering and asking for the code again both send an email, so they share a bucket.
+VERIFICATION_MAIL_PER_EMAIL = RateLimit(limit=5, window_seconds=HOUR)
+RESEND_VERIFICATION_PER_IP = RateLimit(limit=10, window_seconds=HOUR)
+VERIFY_EMAIL_PER_IP = RateLimit(limit=10, window_seconds=15 * MINUTE)
 GOOGLE_LOGIN_PER_IP = RateLimit(limit=10, window_seconds=MINUTE)
 REFRESH_PER_IP = RateLimit(limit=30, window_seconds=MINUTE)
 # Each one sends an email: per address so nobody's inbox can be flooded, per IP so

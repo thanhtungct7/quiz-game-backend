@@ -1,4 +1,5 @@
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Response, status
+from fastapi.responses import JSONResponse
 
 from app.api.dependencies import (
     AuthServiceDependency,
@@ -9,44 +10,87 @@ from app.core import rate_limit_policies as limits
 from app.core.exceptions import (
     AccountLinkRequiredError,
     EmailAlreadyExistsError,
+    EmailNotVerifiedError,
     GoogleAuthUnavailableError,
     InactiveUserError,
     InvalidCredentialsError,
+    InvalidEmailVerificationError,
     InvalidGoogleTokenError,
     InvalidPasswordResetTokenError,
     InvalidRefreshTokenError,
 )
-from app.models.auth.user import User
 from app.schemas.auth.auth import (
     ForgotPasswordRequest,
     GoogleLoginRequest,
     LoginRequest,
     RefreshTokenRequest,
     RegisterRequest,
+    ResendVerificationRequest,
     ResetPasswordRequest,
     TokenResponse,
+    VerifyEmailRequest,
 )
-from app.schemas.auth.user import UserRead
 
 router = APIRouter()
 
 
 @router.post(
     "/register",
-    response_model=UserRead,
-    status_code=status.HTTP_201_CREATED,
+    status_code=status.HTTP_202_ACCEPTED,
     dependencies=[limit_by_ip("register", limits.REGISTER_PER_IP)],
 )
-async def register(payload: RegisterRequest, service: AuthServiceDependency) -> User:
+async def register(
+    payload: RegisterRequest,
+    background_tasks: BackgroundTasks,
+    service: AuthServiceDependency,
+) -> dict[str, str]:
+    """The account only signs in after `/verify-email`, with the code mailed here."""
+    enforce(f"verification-mail:{payload.email}", limits.VERIFICATION_MAIL_PER_EMAIL)
     try:
-        return await service.register(
+        await service.register(
             email=str(payload.email),
             password=payload.password,
             username=payload.username,
+            background_tasks=background_tasks,
         )
     except EmailAlreadyExistsError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    return {"message": "A verification code has been sent to the email address."}
+
+
+@router.post(
+    "/resend-verification",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[limit_by_ip("resend-verification", limits.RESEND_VERIFICATION_PER_IP)],
+)
+async def resend_verification(
+    payload: ResendVerificationRequest,
+    background_tasks: BackgroundTasks,
+    service: AuthServiceDependency,
+) -> dict[str, str]:
+    enforce(f"verification-mail:{payload.email}", limits.VERIFICATION_MAIL_PER_EMAIL)
+    await service.resend_verification(str(payload.email), background_tasks)
+    return {"message": "If the email is waiting to be verified, a new code has been sent."}
+
+
+@router.post(
+    "/verify-email",
+    response_model=TokenResponse,
+    dependencies=[limit_by_ip("verify-email", limits.VERIFY_EMAIL_PER_IP)],
+)
+async def verify_email(
+    payload: VerifyEmailRequest, service: AuthServiceDependency
+) -> TokenResponse:
+    try:
+        return await service.verify_email(
+            email=str(payload.email), password=payload.password, code=payload.code
+        )
+    except InvalidEmailVerificationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
 
@@ -56,7 +100,11 @@ async def register(payload: RegisterRequest, service: AuthServiceDependency) -> 
     response_model=TokenResponse,
     dependencies=[limit_by_ip("login", limits.LOGIN_PER_IP)],
 )
-async def login(payload: LoginRequest, service: AuthServiceDependency) -> TokenResponse:
+async def login(
+    payload: LoginRequest,
+    background_tasks: BackgroundTasks,
+    service: AuthServiceDependency,
+) -> TokenResponse | JSONResponse:
     # Per address as well as per IP, so guessing one account's password from many
     # addresses is still slow.
     enforce(f"login:email:{str(payload.email).lower()}", limits.LOGIN_PER_EMAIL)
@@ -64,6 +112,14 @@ async def login(payload: LoginRequest, service: AuthServiceDependency) -> TokenR
         return await service.login(
             email=str(payload.email),
             password=payload.password,
+            background_tasks=background_tasks,
+        )
+    except EmailNotVerifiedError as exc:
+        # Returned, not raised: raising would drop the background task that mails the code.
+        return JSONResponse(
+            {"detail": str(exc)},
+            status_code=status.HTTP_403_FORBIDDEN,
+            background=background_tasks,
         )
     except (InvalidCredentialsError, InactiveUserError) as exc:
         raise HTTPException(

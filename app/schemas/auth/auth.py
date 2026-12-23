@@ -60,3 +60,11 @@ class ResetPasswordRequest(BaseModel):
     email: EmailStr
     code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class ResendVerificationRequest(ForgotPasswordRequest):
+    """Just the address, normalized the same way."""
+
+
+class VerifyEmailRequest(LoginRequest):
+    code: str = Field(pattern=r"^[0-9]{6}$")

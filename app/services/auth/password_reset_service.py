@@ -1,3 +1,4 @@
+import hmac
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -7,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.exceptions import InvalidPasswordResetTokenError
 from app.core.security import (
-    create_password_reset_code,
+    create_email_code,
     hash_password,
     hash_password_reset_code,
 )
@@ -20,6 +21,9 @@ from app.services.auth.email_service import EmailService
 logger = logging.getLogger(__name__)
 
 MAX_ATTEMPTS = 5
+# One answer for every refusal: anything more specific tells a caller whether the
+# address has an account, or a code waiting.
+_REFUSED = "Invalid or expired password reset code"
 
 
 class PasswordResetService:
@@ -56,7 +60,7 @@ class PasswordResetService:
         if user is None or not user.is_active or user.hashed_password is None:
             return
         now = datetime.now(UTC)
-        raw_code = create_password_reset_code()
+        raw_code = create_email_code()
         token_hash = hash_password_reset_code(raw_code, user.id)
         reset_token = PasswordResetToken(
             user_id=user.id,
@@ -87,31 +91,28 @@ class PasswordResetService:
         the account owner triggered because they suspected a compromise."""
         user = await self.users.get_user_by_email(email)
         if user is None or not user.is_active:
-            raise InvalidPasswordResetTokenError("Email not found or code invalid")
+            raise InvalidPasswordResetTokenError(_REFUSED)
 
         now = datetime.now(UTC)
         reset_token = await self.reset_tokens.get_activate_token_by_user_id(user.id)
 
         if reset_token is None or reset_token.expires_at < now:
-            raise InvalidPasswordResetTokenError("Invalid or expired password reset token")
+            raise InvalidPasswordResetTokenError(_REFUSED)
 
         if reset_token.attempts >= MAX_ATTEMPTS:
             reset_token.revoked_at = now
             await self.db.commit()
-            raise InvalidPasswordResetTokenError(
-                "Password reset token has been used too many times"
-            )
+            raise InvalidPasswordResetTokenError(_REFUSED)
 
         expected_hash = hash_password_reset_code(code, user.id)
-        if reset_token.token_hash != expected_hash:
+        if not hmac.compare_digest(reset_token.token_hash, expected_hash):
             reset_token.attempts += 1
             await self.db.commit()
-            remaining = MAX_ATTEMPTS - reset_token.attempts
-            raise InvalidPasswordResetTokenError(
-                f"Invalid password reset token. {remaining} attempts remaining."
-            )
+            raise InvalidPasswordResetTokenError(_REFUSED)
 
         user.hashed_password = hash_password(new_password)
+        # The code was read in this address's mailbox.
+        user.email_verified_at = now
         reset_token.used_at = now
 
         await self.refresh_tokens.revoke_all_for_user(user.id, revoked_at=now)

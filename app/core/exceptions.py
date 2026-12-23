@@ -31,6 +31,14 @@ class InactiveUserError(AuthenticationError):
     """Raised when an inactive user attempts to authenticate."""
 
 
+class EmailNotVerifiedError(AuthenticationError):
+    """Raised on a correct password for an address nobody has proved is theirs."""
+
+
+class InvalidEmailVerificationError(AuthenticationError):
+    """Raised when an email verification attempt is refused, whatever the reason."""
+
+
 class EmailAlreadyExistsError(ApplicationError):
     """Raised when attempting to register with an email that already exists."""
 

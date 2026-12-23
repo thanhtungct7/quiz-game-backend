@@ -153,7 +153,7 @@ async def test_request_revokes_the_previous_unused_token(
 ) -> None:
     codes = iter(("012345", "654321"))
     monkeypatch.setattr(
-        "app.services.auth.password_reset_service.create_password_reset_code",
+        "app.services.auth.password_reset_service.create_email_code",
         lambda: next(codes),
     )
     service, reset_tokens, _, emails = make_service(make_user())
@@ -268,3 +268,34 @@ async def test_reset_code_cannot_be_submitted_under_a_different_email() -> None:
 
     assert reset_tokens.tokens[0].attempts == 0
     assert reset_tokens.tokens[0].used_at is None
+
+
+@pytest.mark.asyncio
+async def test_every_refusal_reads_the_same() -> None:
+    """A different message per cause would tell a caller which emails exist."""
+    messages: set[str] = set()
+
+    async def refuse(service: PasswordResetService, email: str) -> None:
+        with pytest.raises(InvalidPasswordResetTokenError) as refusal:
+            await service.reset_password(email, "not-it", "brand-new-password")
+        messages.add(str(refusal.value))
+
+    service, _, _, _ = make_service(make_user())
+    await refuse(service, "nobody@example.com")
+    await refuse(service, "player@example.com")
+    await service.request_password_reset("player@example.com")
+    for _attempt in range(MAX_ATTEMPTS + 1):
+        await refuse(service, "player@example.com")
+
+    assert len(messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_completed_reset_verifies_the_address() -> None:
+    user = make_user()
+    service, _, _, emails = make_service(user)
+    await service.request_password_reset(user.email)
+
+    await service.reset_password(user.email, emails.sent[0][1], "brand-new-password")  # type: ignore[attr-defined]
+
+    assert user.email_verified_at is not None

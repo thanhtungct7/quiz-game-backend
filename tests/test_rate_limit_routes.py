@@ -9,7 +9,7 @@ from app.models.auth.user import User
 
 
 class RefusingAuthService:
-    async def login(self, *, email: str, password: str) -> None:
+    async def login(self, *, email: str, password: str, background_tasks: object) -> None:
         raise InvalidCredentialsError()
 
 

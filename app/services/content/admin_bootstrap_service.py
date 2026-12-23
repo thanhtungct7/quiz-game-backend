@@ -1,4 +1,5 @@
 import logging
+from datetime import UTC, datetime
 
 from app.core.config import settings
 from app.core.exceptions import EmailAlreadyExistsError
@@ -28,6 +29,7 @@ class AdminSeedService:
             hashed_password=hash_password(password),
             is_active=True,
             is_admin=True,
+            email_verified_at=datetime.now(UTC),
         )
         return await self.users.create_user(user)
 

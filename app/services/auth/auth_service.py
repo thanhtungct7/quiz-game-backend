@@ -2,16 +2,21 @@ from datetime import UTC, datetime, timedelta
 from typing import NoReturn
 from uuid import uuid4
 
+from fastapi import BackgroundTasks
+
 from app.core.config import settings
 from app.core.exceptions import (
     AccountLinkRequiredError,
     EmailAlreadyExistsError,
+    EmailNotVerifiedError,
     InactiveUserError,
     InvalidCredentialsError,
+    InvalidEmailVerificationError,
     InvalidRefreshTokenError,
     RefreshTokenReplayError,
 )
 from app.core.security import (
+    burn_password_check,
     create_access_token,
     create_refresh_token,
     hash_password,
@@ -23,6 +28,7 @@ from app.models.auth.user import User
 from app.repository.auth.refresh_token_repository import RefreshTokenRepository
 from app.repository.auth.user_repository import UserRepository
 from app.schemas.auth.auth import TokenResponse
+from app.services.auth.email_verification_service import REFUSED, EmailVerificationService
 from app.services.auth.google_auth_service import verify_google_id_token
 
 
@@ -31,21 +37,67 @@ class AuthService:
         self,
         users: UserRepository,
         refresh_tokens: RefreshTokenRepository,
+        verification: EmailVerificationService,
     ) -> None:
         self.users = users
         self.refresh_tokens = refresh_tokens
+        self.verification = verification
 
-    async def register(self, email: str, password: str, username: str | None = None) -> User:
-        """Create a password-based account; rejects a duplicate email up front
-        so callers get a clear error instead of a database constraint failure."""
-        existing_user = await self.users.get_user_by_email(email)
-        if existing_user is not None:
+    async def register(
+        self,
+        email: str,
+        password: str,
+        username: str | None,
+        background_tasks: BackgroundTasks,
+    ) -> None:
+        """Open a password account and mail the code that proves the address.
+
+        It cannot sign in until `verify_email`. Registering again over an account
+        still unproven replaces its password: a mistyped password or a lost mail
+        must not lock the address, and neither may a stranger who got there first.
+        """
+        hashed_password = hash_password(password)
+        user = await self.users.get_user_by_email(email, for_update=True)
+        if user is None:
+            user = await self.users.create_user(
+                User(email=email, hashed_password=hashed_password, username=username)
+            )
+        elif self._is_unclaimed(user):
+            await self.users.update(user, hashed_password=hashed_password, username=username)
+        else:
             raise EmailAlreadyExistsError("Email is already registered")
+        await self.verification.send(user, background_tasks)
 
-        user = User(email=email, hashed_password=hash_password(password), username=username)
-        return await self.users.create_user(user)
+    async def resend_verification(self, email: str, background_tasks: BackgroundTasks) -> None:
+        """Silent when there is nothing to verify, so it tells a caller nothing."""
+        user = await self.users.get_user_by_email(email)
+        if user is not None and user.hashed_password is not None and self._is_unclaimed(user):
+            await self.verification.send(user, background_tasks)
 
-    async def login(self, email: str, password: str) -> TokenResponse:
+    async def verify_email(self, email: str, password: str, code: str) -> TokenResponse:
+        """Prove the address with the mailed code, and sign in.
+
+        The password is asked for too. A stranger can register over an unproven
+        account, and the code then lands with the address's real owner; without the
+        password, typing it in would activate the account under the stranger's
+        password. The row stays locked so that it cannot be swapped halfway.
+        """
+        user = await self.users.get_user_by_email(email, for_update=True)
+        if user is None or user.hashed_password is None:
+            burn_password_check(password)
+            raise InvalidEmailVerificationError(REFUSED)
+        if not verify_password(password, user.hashed_password) or not self._is_unclaimed(user):
+            raise InvalidEmailVerificationError(REFUSED)
+
+        await self.verification.consume(user.id, code)
+        now = datetime.now(UTC)
+        await self.refresh_tokens.revoke_all_for_user(user.id, revoked_at=now)
+        user = await self.users.update(user, email_verified_at=now)
+        return await self._issue_token_pair(user)
+
+    async def login(
+        self, email: str, password: str, background_tasks: BackgroundTasks
+    ) -> TokenResponse:
         """Verify credentials and issue a fresh access/refresh token pair.
 
         A missing user and a wrong password raise the same error, so a
@@ -53,15 +105,18 @@ class AuthService:
         with no password (Google-only account) also fails here, on purpose.
         """
         user = await self.users.get_user_by_email(email)
-        if (
-            user is None
-            or user.hashed_password is None
-            or not verify_password(password, user.hashed_password)
-        ):
+        if user is None or user.hashed_password is None:
+            burn_password_check(password)
+            raise InvalidCredentialsError("Invalid email or password")
+        if not verify_password(password, user.hashed_password):
             raise InvalidCredentialsError("Invalid email or password")
 
         if not user.is_active:
             raise InactiveUserError("Invalid email or password")
+
+        if user.email_verified_at is None:
+            await self.verification.ensure_sent(user, background_tasks)
+            raise EmailNotVerifiedError("Email is not verified")
 
         return await self._issue_token_pair(user)
 
@@ -85,7 +140,7 @@ class AuthService:
             await self._handle_replay(stored_token, now)
 
         user = await self.users.get_by_id(stored_token.user_id)
-        if user is None or not user.is_active:
+        if user is None or not user.is_active or user.email_verified_at is None:
             raise InvalidRefreshTokenError("Invalid or expired refresh token")
 
         return await self._issue_token_pair(user, rotated_from=stored_token)
@@ -159,9 +214,9 @@ class AuthService:
         """Verify a Google ID token, then sign in the matching account or
         auto-provision one on first login.
 
-        An email already registered through the password flow is never
-        silently linked — that would let anyone who controls a Google
-        account take over an existing email/password account.
+        An email already registered through the password flow is only taken
+        over when nobody ever proved it was theirs — see `_claim_unverified`.
+        A verified one is never silently linked.
         """
         claims = await verify_google_id_token(raw_id_token)
 
@@ -174,9 +229,8 @@ class AuthService:
             email_owner = await self.users.get_user_by_email(email)
 
             if email_owner is not None:
-                raise AccountLinkRequiredError(
-                    "Email is already registered with a different login method."
-                )
+                claimed = await self._claim_unverified(email_owner, google_subject)
+                return await self._issue_token_pair(claimed)
 
             raw_name = claims.get("name")
             username = raw_name.strip()[:50] if isinstance(raw_name, str) else None
@@ -198,6 +252,7 @@ class AuthService:
                 username=username,
                 avatar_url=avatar_url,
                 is_active=True,
+                email_verified_at=datetime.now(UTC),
             )
             try:
                 user = await self.users.create_user(user)
@@ -214,3 +269,36 @@ class AuthService:
             raise InactiveUserError("Account is inactive")
 
         return await self._issue_token_pair(user)
+
+    @staticmethod
+    def _is_unclaimed(user: User) -> bool:
+        """Whether nobody has proved the address is theirs, and it is safe to let the
+        next person try."""
+        return (
+            user.email_verified_at is None
+            and user.google_subject is None
+            and not user.is_admin
+            and user.is_active
+        )
+
+    async def _claim_unverified(self, owner: User, google_subject: str) -> User:
+        """Hand a password account to the person Google says owns its address.
+
+        An unverified password account may have been opened by a stranger to squat on
+        the address. Google has checked it, so
+        that person wins -- and the password and every session go, or the squatter
+        would keep a way in.
+
+        Refused for a verified account, one tied to another Google account, an
+        inactive one, and an admin: admin rights must never arrive by sign-in.
+        """
+        if not self._is_unclaimed(owner):
+            raise AccountLinkRequiredError(
+                "Email is already registered with a different login method."
+            )
+        now = datetime.now(UTC)
+        # Uncommitted until `update`, so both land together.
+        await self.refresh_tokens.revoke_all_for_user(owner.id, revoked_at=now)
+        return await self.users.update(
+            owner, google_subject=google_subject, hashed_password=None, email_verified_at=now
+        )

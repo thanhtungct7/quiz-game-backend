@@ -28,6 +28,8 @@ from uuid import uuid4
 import httpx
 import websockets
 
+from scripts.smoke_mail import MAILPIT_URL, mailed_code
+
 # Throwaway credential for the disposable accounts this script registers.
 PASSWORD = "SmokeTest!2345"  # noqa: S105
 
@@ -102,12 +104,13 @@ class Client:
 
 
 class Smoke:
-    def __init__(self, base_url: str) -> None:
+    def __init__(self, base_url: str, mailpit_url: str) -> None:
         self.base_url = base_url.rstrip("/")
         self.ws_url = self.base_url.replace("http://", "ws://").replace(
             "https://", "wss://"
         )
         self.api = f"{self.base_url}/api/v1"
+        self.mailpit_url = mailpit_url.rstrip("/")
         self.failures: list[str] = []
         self.checks = 0
 
@@ -133,10 +136,15 @@ class Smoke:
             raise SystemExit(f"register failed for {name}: {response.text}")
 
         login = await http.post(
-            f"{self.api}/auth/login", json={"email": email, "password": PASSWORD}
+            f"{self.api}/auth/verify-email",
+            json={
+                "email": email,
+                "password": PASSWORD,
+                "code": await mailed_code(http, email, self.mailpit_url),
+            },
         )
         if login.status_code >= 400:
-            raise SystemExit(f"login failed for {name}: {login.text}")
+            raise SystemExit(f"verification failed for {name}: {login.text}")
         client.token = login.json()["access_token"]
 
         me = await http.get(
@@ -147,7 +155,8 @@ class Smoke:
 
     async def connect(self, client: Client) -> None:
         client.socket = await websockets.connect(
-            f"{self.ws_url}/api/v1/duo/ws?token={client.token}"
+            f"{self.ws_url}/api/v1/duo/ws",
+            additional_headers={"Authorization": f"Bearer {client.token}"},
         )
         await client.expect("connected")
 
@@ -1016,12 +1025,13 @@ class Smoke:
 
     async def scenario_bad_token(self) -> None:
         print("\n[7] WebSocket authentication")
-        for label, url in (
-            ("no token", f"{self.ws_url}/api/v1/duo/ws"),
-            ("bad token", f"{self.ws_url}/api/v1/duo/ws?token=not-a-jwt"),
+        url = f"{self.ws_url}/api/v1/duo/ws"
+        for label, headers in (
+            ("no token", {}),
+            ("bad token", {"Authorization": "Bearer not-a-jwt"}),
         ):
             try:
-                async with websockets.connect(url):
+                async with websockets.connect(url, additional_headers=headers):
                     self.check(f"{label} is refused", False, "connection accepted")
             except Exception:
                 self.check(f"{label} is refused", True)
@@ -1089,8 +1099,9 @@ class Smoke:
 async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
+    parser.add_argument("--mailpit-url", default=MAILPIT_URL)
     args = parser.parse_args()
-    return await Smoke(args.base_url).run()
+    return await Smoke(args.base_url, args.mailpit_url).run()
 
 
 if __name__ == "__main__":

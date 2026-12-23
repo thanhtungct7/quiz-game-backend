@@ -36,6 +36,12 @@ class User(Base):
         index=True,
         nullable=True,
     )
+    # When someone proved they read this address's mail: a Google sign-in, or a
+    # verification or reset code typed back. Null for a password account nobody has
+    # proved is theirs.
+    email_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
         "RefreshToken",
         back_populates="user",

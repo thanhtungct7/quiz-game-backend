@@ -10,6 +10,9 @@ from app.core.config import settings
 from app.core.security import decode_access_token
 from app.db.session import AsyncSessionFactory, get_db
 from app.models.auth.user import User
+from app.repository.auth.email_verification_code_repository import (
+    EmailVerificationCodeRepository,
+)
 from app.repository.auth.password_reset_token_repository import PasswordResetTokenRepository
 from app.repository.auth.refresh_token_repository import RefreshTokenRepository
 from app.repository.auth.user_repository import UserRepository
@@ -50,6 +53,7 @@ from app.services.auth.avatar_storage import (
     InMemoryAvatarStorage,
 )
 from app.services.auth.email_service import SmtpEmailService
+from app.services.auth.email_verification_service import EmailVerificationService
 from app.services.auth.password_reset_service import PasswordResetService
 from app.services.auth.user_service import UserService
 from app.services.content.course_content_service import CourseContentService
@@ -146,6 +150,10 @@ def get_auth_service(db: DatabaseSession) -> AuthService:
     return AuthService(
         users=UserRepository(db),
         refresh_tokens=RefreshTokenRepository(db),
+        verification=EmailVerificationService(
+            codes=EmailVerificationCodeRepository(db),
+            email_service=SmtpEmailService(settings),
+        ),
     )
 
 

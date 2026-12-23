@@ -10,8 +10,10 @@ class UserRepository:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
-    async def get_user_by_email(self, email: str) -> User | None:
+    async def get_user_by_email(self, email: str, *, for_update: bool = False) -> User | None:
         statement = select(User).where(User.email == email)
+        if for_update:
+            statement = statement.with_for_update()
         result = await self.db.execute(statement)
         return result.scalar_one_or_none()
 
