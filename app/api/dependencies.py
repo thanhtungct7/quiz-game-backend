@@ -1,7 +1,7 @@
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, HTTPException, Query, WebSocket, WebSocketException, status
+from fastapi import Depends, HTTPException, WebSocket, WebSocketException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -99,14 +99,12 @@ async def get_current_user(
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-async def get_current_user_ws(
-    websocket: WebSocket,
-    token: Annotated[str | None, Query()] = None,
-) -> User:
-    """Authenticate a WebSocket handshake from a `?token=` query parameter.
+async def get_current_user_ws(websocket: WebSocket) -> User:
+    """Authenticate a WebSocket handshake from its `Authorization: Bearer` header.
 
-    `HTTPBearer` is unusable here because a WebSocket handshake cannot carry an
-    Authorization header from most clients. The session is opened and closed
+    Only the header: a token in the query string ends up in the access log of
+    every proxy on the way. `HTTPBearer` is unusable here because it only knows
+    HTTP requests. The session is opened and closed
     inside this function rather than injected: a duo socket stays open for the
     length of a match and must not hold a transaction for that long.
     """
@@ -115,19 +113,12 @@ async def get_current_user_ws(
         reason="Invalid or expired credentials"
     )
 
-    # 1. uu tien doc Authorization Header
-    auth_header = websocket.headers.get('authorization')
-    jwt_token: str | None = None
-    if auth_header and auth_header.lower().startswith("bearer "):
-        jwt_token = auth_header[7:].strip()
-    elif token:
-        jwt_token = token
-    
-    if not jwt_token:
+    scheme, _, jwt_token = websocket.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not jwt_token.strip():
         raise unauthorized
 
     try:
-        user_id = decode_access_token(jwt_token)
+        user_id = decode_access_token(jwt_token.strip())
     except jwt.InvalidTokenError as exc:
         raise unauthorized from exc
 
