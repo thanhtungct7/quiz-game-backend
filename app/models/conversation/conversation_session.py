@@ -52,3 +52,6 @@ class ConversationSession(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Deleted by the learner: the messages and feedback are gone, and this empty row
+    # stays only so the conversation still counts toward the day's allowance.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

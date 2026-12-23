@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, null, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.conversation.conversation_message import ConversationMessage, MessageRole
@@ -24,7 +24,9 @@ class ConversationRepository:
     async def get_session(self, user_id: str, session_id: str) -> ConversationSession | None:
         """Only the caller's own: someone else's conversation reads as missing."""
         statement = select(ConversationSession).where(
-            ConversationSession.id == session_id, ConversationSession.user_id == user_id
+            ConversationSession.id == session_id,
+            ConversationSession.user_id == user_id,
+            ConversationSession.deleted_at.is_(None),
         )
         return (await self.db.execute(statement)).scalar_one_or_none()
 
@@ -34,7 +36,10 @@ class ConversationRepository:
         """Newest first. `before` is the `started_at` of the last row already shown."""
         statement = (
             select(ConversationSession)
-            .where(ConversationSession.user_id == user_id)
+            .where(
+                ConversationSession.user_id == user_id,
+                ConversationSession.deleted_at.is_(None),
+            )
             .order_by(ConversationSession.started_at.desc())
             .limit(limit)
         )
@@ -43,6 +48,7 @@ class ConversationRepository:
         return list((await self.db.execute(statement)).scalars())
 
     async def count_started_since(self, user_id: str, since: datetime) -> int:
+        """Deleted ones included: they were paid for, so deleting must not buy more."""
         statement = select(func.count()).where(
             ConversationSession.user_id == user_id, ConversationSession.started_at >= since
         )
@@ -88,7 +94,13 @@ class ConversationRepository:
         await self.db.commit()
 
     async def delete_session(self, session: ConversationSession) -> None:
+        """Erase what was said, and keep the bare row for `count_started_since`."""
         await self.db.execute(
-            delete(ConversationSession).where(ConversationSession.id == session.id)
+            delete(ConversationMessage).where(ConversationMessage.session_id == session.id)
+        )
+        await self.db.execute(
+            update(ConversationSession)
+            .where(ConversationSession.id == session.id)
+            .values(feedback=null(), score=None, deleted_at=datetime.now(UTC))
         )
         await self.db.commit()

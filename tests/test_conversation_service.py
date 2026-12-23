@@ -56,12 +56,16 @@ class FakeConversations:
 
     async def get_session(self, user_id: str, session_id: str) -> ConversationSession | None:
         session = self.sessions.get(session_id)
-        return session if session is not None and session.user_id == user_id else None
+        if session is None or session.user_id != user_id or session.deleted_at is not None:
+            return None
+        return session
 
     async def list_sessions(
         self, user_id: str, *, limit: int, before: datetime | None
     ) -> list[ConversationSession]:
-        rows = [s for s in self.sessions.values() if s.user_id == user_id]
+        rows = [
+            s for s in self.sessions.values() if s.user_id == user_id and s.deleted_at is None
+        ]
         if before is not None:
             rows = [s for s in rows if s.started_at < before]
         return sorted(rows, key=lambda s: s.started_at, reverse=True)[:limit]
@@ -95,8 +99,8 @@ class FakeConversations:
         self.saves += 1
 
     async def delete_session(self, session: ConversationSession) -> None:
-        del self.sessions[session.id]
-        del self.rows[session.id]
+        session.deleted_at = NOW
+        self.rows[session.id] = []
 
 
 class FakeProfiles:
@@ -444,4 +448,17 @@ async def test_deleting_removes_the_conversation() -> None:
 
     await service.delete(USER, session_id)
 
-    assert conversations.sessions == {}
+    assert conversations.rows[session_id] == []
+    assert await service.list_conversations(USER, limit=20, before=None) == []
+    with pytest.raises(ConversationNotFoundError):
+        await service.get(USER, session_id)
+
+
+async def test_deleting_does_not_buy_another_conversation_today() -> None:
+    service, _ = _service(FakeLlm())
+    for _ in range(settings.conversation_sessions_per_day):
+        session_id = (await service.start(USER, "cafe_order", NOW)).id
+        await service.delete(USER, session_id)
+
+    with pytest.raises(DailyConversationLimitError):
+        await service.start(USER, "cafe_order", NOW)
