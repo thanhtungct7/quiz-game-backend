@@ -1,7 +1,6 @@
 from datetime import UTC, datetime
 from typing import NoReturn
 
-import httpx
 import pytest
 from fastapi import HTTPException, status
 
@@ -276,13 +275,8 @@ async def test_preview_room_upper_cases_the_code_before_lookup() -> None:
     assert service.seen_room_code == "AB12CD"
 
 
-@pytest.mark.asyncio
-async def test_duo_routes_are_registered() -> None:
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-        response = await client.get("/openapi.json")
-
-    paths = response.json()["paths"]
+def test_duo_routes_are_registered() -> None:
+    paths = app.openapi()["paths"]
     assert "/api/v1/duo/matches" in paths
     assert "/api/v1/duo/matches/{match_id}" in paths
     assert "/api/v1/duo/me/stats" in paths

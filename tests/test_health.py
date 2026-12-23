@@ -31,12 +31,8 @@ async def test_liveness(client: httpx.AsyncClient) -> None:
     assert response.json() == {"status": "ok"}
 
 
-@pytest.mark.asyncio
-async def test_auth_routes_are_registered(client: httpx.AsyncClient) -> None:
-    response = await client.get("/openapi.json")
-
-    assert response.status_code == 200
-    paths = response.json()["paths"]
+def test_auth_routes_are_registered() -> None:
+    paths = app.openapi()["paths"]
     assert "/api/v1/auth/register" in paths
     assert "/api/v1/auth/login" in paths
     assert "/api/v1/auth/refresh" in paths

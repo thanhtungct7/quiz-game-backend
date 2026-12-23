@@ -1,13 +1,29 @@
+import ipaddress
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AnyUrl, EmailStr, Field, SecretStr, field_validator, model_validator
+from pydantic import EmailStr, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.rate_limit import IPNetwork, parse_networks
 
 DEFAULT_DEVELOPMENT_SECRET = "development-only-change-this-secret"  # noqa: S105
+# Published in this repo's history as the sample admin password.
+SAMPLE_ADMIN_PASSWORD = "admin123"  # noqa: S105
+
+_LOCAL_HOST_NAMES = {"localhost", "testserver"}
+
+
+def _is_local_host(host: str) -> bool:
+    """Whether a Host header value can only be reached from this machine or its LAN."""
+    if host in _LOCAL_HOST_NAMES:
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_private or address.is_loopback
 
 
 class Settings(BaseSettings):
@@ -38,11 +54,6 @@ class Settings(BaseSettings):
     # peer address is taken as the client, which behind a proxy puts every user in
     # one bucket.
     trusted_proxies: list[str] = []
-    # AnyUrl, not AnyHttpUrl: the Android client is reached through its own URI scheme
-    # (quizgame://reset-password), which AnyHttpUrl would reject.
-    password_reset_url: AnyUrl = AnyUrl(  # noqa: S105 (URL, not a secret)
-        "quizgame://reset-password"
-    )
 
     smtp_host: str = "localhost"
     smtp_port: int = Field(default=1025, ge=1, le=65535)
@@ -138,11 +149,30 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         return self.environment == "production"
 
+    @property
+    def is_publicly_reachable(self) -> bool:
+        """Whether strangers can get at this server, whatever ENVIRONMENT says: a
+        development server behind an ngrok tunnel is on the internet like any other,
+        and has to name the tunnel in ALLOWED_HOSTS to answer it at all."""
+        return self.environment in {"staging", "production"} or any(
+            not _is_local_host(host) for host in self.allowed_hosts
+        )
+
     @model_validator(mode="after")
     def validate_secure_production_settings(self) -> "Settings":
         secret = self.secret_key.get_secret_value()
-        if self.environment in {"staging", "production"} and secret == DEFAULT_DEVELOPMENT_SECRET:
-            raise ValueError("SECRET_KEY must be changed in staging and production")
+        if self.is_publicly_reachable and secret == DEFAULT_DEVELOPMENT_SECRET:
+            raise ValueError(
+                "SECRET_KEY is the published sample value, so anyone could sign their own "
+                "access tokens. Change it before exposing this server (staging, production, "
+                "or a public name in ALLOWED_HOSTS)"
+            )
+        if (
+            self.is_publicly_reachable
+            and self.first_admin_password is not None
+            and self.first_admin_password.get_secret_value() == SAMPLE_ADMIN_PASSWORD
+        ):
+            raise ValueError("FIRST_ADMIN_PASSWORD is the published sample value; change it")
         if len(secret) < 32:
             raise ValueError("SECRET_KEY must contain at least 32 characters")
         if self.environment in {"staging", "production"} and not self.is_avatar_storage_configured:
