@@ -259,7 +259,7 @@ class DailyQuestService:
         No equipment bonus: gear multiplies what a battle or a match pays, and
         a quest is a reward for having played those, not a second one of them.
         """
-        profile = await self.profiles.get_or_create(user_id)
+        profile = await self.profiles.lock(await self.profiles.get_or_create(user_id))
         gold_before, exp_before, level_before = profile.gold, profile.total_exp, profile.level
         gold_after = gold_before + gold
         granted = await self.ledger.grant(

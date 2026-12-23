@@ -24,6 +24,9 @@ class FakeProfileRepository:
         self.rows: dict[str, UserGameProfile] = {}
         self.saves = 0
 
+    async def lock(self, profile: UserGameProfile) -> UserGameProfile:
+        return profile
+
     async def get_or_create(self, user_id: str) -> UserGameProfile:
         if user_id not in self.rows:
             self.rows[user_id] = UserGameProfile(

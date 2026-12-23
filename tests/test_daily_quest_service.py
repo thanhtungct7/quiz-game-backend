@@ -180,6 +180,9 @@ class FakeProfiles:
     def __init__(self, profile: UserGameProfile | None = None) -> None:
         self.profile = profile or _profile()
 
+    async def lock(self, profile: UserGameProfile) -> UserGameProfile:
+        return profile
+
     async def get_or_create(self, user_id: str) -> UserGameProfile:
         return self.profile
 

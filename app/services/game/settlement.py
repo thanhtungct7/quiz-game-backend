@@ -166,7 +166,7 @@ class GameSettlementService:
         data: RewardInput,
         all_time_rating: int | None = None,
     ) -> PlayerSettlement:
-        profile = await self.profiles.get_or_create(user_id)
+        profile = await self.profiles.lock(await self.profiles.get_or_create(user_id))
         exp_before = profile.total_exp
         level_before = profile.level
         gold_before = profile.gold
@@ -241,7 +241,7 @@ class GameSettlementService:
         Elo and the season ladder are deliberately untouched: PvE must not
         climb the PvP ladder.
         """
-        profile = await self.profiles.get_or_create(user_id)
+        profile = await self.profiles.lock(await self.profiles.get_or_create(user_id))
         exp_before = profile.total_exp
         level_before = profile.level
         gold_before = profile.gold

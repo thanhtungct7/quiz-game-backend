@@ -16,6 +16,9 @@ class FakeProfileRepository:
     def __init__(self) -> None:
         self.rows: dict[str, UserGameProfile] = {}
 
+    async def lock(self, profile: UserGameProfile) -> UserGameProfile:
+        return profile
+
     async def get_or_create(self, user_id: str) -> UserGameProfile:
         if user_id not in self.rows:
             self.rows[user_id] = UserGameProfile(

@@ -23,6 +23,16 @@ class GameProfileRepository:
         await self.db.refresh(profile)
         return profile
 
+    async def lock(self, profile: UserGameProfile) -> UserGameProfile:
+        """Hold the row until this transaction ends, and re-read it as it is now.
+
+        For every change worked out from the current gold or experience: without
+        it two requests can both start from the same balance, and the second
+        write silently undoes the first.
+        """
+        await self.db.refresh(profile, with_for_update=True)
+        return profile
+
     async def save(self, profile: UserGameProfile, data: dict[str, object]) -> UserGameProfile:
         for field, value in data.items():
             setattr(profile, field, value)

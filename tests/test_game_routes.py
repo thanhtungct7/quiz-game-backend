@@ -106,6 +106,9 @@ class FakeProfiles:
     async def get_by_user(self, user_id: str) -> UserGameProfile | None:
         return self.profile
 
+    async def lock(self, profile: UserGameProfile) -> UserGameProfile:
+        return profile
+
     async def get_or_create(self, user_id: str) -> UserGameProfile:
         if self.profile is None:
             self.profile = _profile()
@@ -1089,6 +1092,23 @@ async def test_buying_without_the_gold_is_refused_and_grants_nothing() -> None:
 
     assert response.status_code == 400
     assert harness.items.owned_counts == {}
+
+
+async def test_a_purchase_uses_the_balance_as_it_is_under_the_lock() -> None:
+    """Another purchase lands between the first look at the gold and the lock."""
+
+    class SpentMeanwhile(FakeProfiles):
+        async def lock(self, profile: UserGameProfile) -> UserGameProfile:
+            profile.gold = 0
+            return profile
+
+    harness = Harness(profile=_profile(gold=1000))
+    harness.profiles = SpentMeanwhile(harness.profiles.profile)
+
+    response = await harness.request("POST", "/shop/item-SKIN_SCHOLAR/purchase")
+
+    assert response.status_code == 400
+    assert harness.ledger.rows == []
 
 
 async def test_equipment_cannot_be_bought() -> None:

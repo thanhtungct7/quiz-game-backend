@@ -248,7 +248,6 @@ class GameService:
                 # A fresh reference each time: unlike a match settle, this is a
                 # deliberate repeatable action, not something to deduplicate.
                 ref_id=str(uuid4()),
-                balance=profile.gold,
             )
             await self.skills.clear_loadout(user_id)
 
@@ -376,7 +375,6 @@ class GameService:
                 reason=GoldReason.SKILL_UNLOCK,
                 # Keyed on the skill, so a retried purchase cannot charge twice.
                 ref_id=skill.id,
-                balance=profile.gold,
             )
         else:
             # An ultimate is earned by finishing a unit rather than paid for, so
@@ -440,12 +438,14 @@ class GameService:
         amount: int,
         reason: GoldReason,
         ref_id: str,
-        balance: int,
         already_paid: type[ApplicationError] = SkillAlreadyOwnedError,
     ) -> None:
-        if balance < amount:
+        # The balance is read here, under the lock, and never taken from the caller:
+        # what they looked at may have been spent by another request since.
+        profile = await self.profiles.lock(await self._ensure_profile(user_id))
+        if profile.gold < amount:
             raise NotEnoughGoldError("Not enough gold")
-        remaining = balance - amount
+        remaining = profile.gold - amount
         granted = await self.ledger.grant(
             user_id=user_id,
             amount=-amount,
@@ -458,11 +458,9 @@ class GameService:
             # purchase has already been paid for. What that means depends on
             # what was bought, so the caller names the error.
             raise already_paid("That purchase has already been made")
-        profile = await self.profiles.get_by_user(user_id)
-        if profile is not None:
-            await self.profiles.save(
-                profile, {"gold": remaining, "updated_at": datetime.now(UTC)}
-            )
+        await self.profiles.save(
+            profile, {"gold": remaining, "updated_at": datetime.now(UTC)}
+        )
 
     # --- inventory -----------------------------------------------------------
 
@@ -610,7 +608,6 @@ class GameService:
             amount=item.gold_price,
             reason=GoldReason.ITEM_PURCHASE,
             ref_id=item_id,
-            balance=profile.gold,
             already_paid=ItemAlreadyOwnedError,
         )
         return await self.get_shop(user_id)
