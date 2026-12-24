@@ -92,6 +92,16 @@ VOCAB_FORMATS = ("picture", "definition", "example")
 LEXICAL_TOPICS = {"prep_dependent", "phrasal_verb", "word_choice"}
 
 Row = dict[str, Any]
+
+
+def _load(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _load_all(folder: Path) -> list[Row]:
+    return [row for path in sorted(folder.glob("*.json")) for row in _load(path)]
+
+
 def _option(text: str, correct: bool, image: str | None = None, audio: str | None = None) -> Row:
     return {"text": text, "correct": correct, "image_src": image, "audio_src": audio}
 
@@ -116,12 +126,43 @@ class ContentSource:
         self.topic_titles = {
             row["topic"]: row["title"] for row in _load(content / "E_cap_do" / "diem_ngu_phap.json")
         }
+        self.multiple_choice = {
+            row["id"]: row
+            for row in (
+                *_load_all(content / "A_phan_loai" / "dau_vao"),
+                *_load(content / "F_cau_bo_sung" / "cau_moi.json"),
+            )
+        }
+        for fix in _load(content / "E_cap_do" / "sua_chinh_ta.json"):
+            self.multiple_choice[fix["id"]] |= {
+                "options": fix["options"],
+                "answer": fix["answer"],
+            }
+        self.true_false = {
+            row["id"]: row for row in _load(content / "D_cau_dung_sai" / "ket_qua" / "cau_moi.json")
+        }
+        self.vietnamese = {
+            row["id"]: row for row in _load_all(content / "C_nghia_tu_vung" / "ket_qua")
+        }
         self.words = {f"eew:{word['note_id']}": word for word in load_words()}
         self.orders = {
             fields["source_ref"]: (fields, options)
             for fields, options in transform_sentence_builder(
                 load_json("quiz_sentence_builder.json")
             )
+        }
+        self.reading = self._load_reading()
+        self.topic_of = {
+            row["id"]: row["topic"]
+            for path in (
+                "E_cap_do/cap_do_cau.json", "F_cau_bo_sung/cau_moi.json",
+                "G_dang_bai_khac/ghep_cau.json",
+            )
+            for row in _load(content / path)
+            if row.get("topic")
+        }
+        self.phrase_of = {
+            row["id"]: row["phrase"] for row in _load(content / "H_hoc_truoc_tran" / "cum_tu.json")
         }
         self.guides = GuideBuilder(
             content,
@@ -136,15 +177,23 @@ class ContentSource:
                 for ref, (fields, options, passage) in self.reading.items()
             },
         )
-       
+        self.grammar_points = _grammar_points(content, self.guides.tips)
+        self.rng = Random(SEED)  # noqa: S311 -- laying out quiz options, not security
 
     def _load_reading(self) -> dict[str, tuple[Row, list[Row], Row]]:
         """Only the questions the path uses; the source files hold 97k of them."""
         wanted = {
             item["id"]
+            for lesson in self.lessons
+            for item in lesson["questions"]
             if item["format"] == "reading"
         }
-        
+        rows = [
+            row
+            for part in range(1, 6)
+            for row in load_json(f"quiz_reading_comprehension_part{part}.json")
+            if f"reading:{row['id']}" in wanted
+        ]
         return {
             fields["source_ref"]: (fields, options, passage)
             for fields, options, passage in transform_reading_comprehension(rows)
@@ -157,7 +206,24 @@ class ContentSource:
         are drawn from.
         """
         question_id, question_format = item["id"], item["format"]
-        
+        if question_format == "multiple_choice":
+            return self._multiple_choice(question_id)
+        if question_format == "true_false":
+            return self._true_false(question_id)
+        if question_format == "order":
+            fields, options = self.orders[question_id]
+            return _question(
+                ChallengeType.ORDER, TOPIC_OF_KIND["sentence_builder"],
+                fields["question"], fields["explanation"],
+                [_option(option["text"], True) for option in options],
+            )
+        if question_format == "reading":
+            fields, options, passage = self.reading[question_id]
+            return _question(
+                ChallengeType.SELECT, TOPIC_OF_KIND["reading"],
+                fields["question"], fields["explanation"],
+                [_option(option["text"], option["correct"]) for option in options], passage,
+            )
         if question_format in VOCAB_FORMATS:
             return self._vocabulary(question_id, question_format, group)
         raise ValueError(f"unknown format {question_format!r} for {question_id}")
@@ -170,9 +236,25 @@ class ContentSource:
         true/false sentence there has none recorded.
         """
         question_id, question_format = item["id"], item["format"]
-       
+        if question_format in VOCAB_FORMATS:
+            return {
+                "tags": [question_format], "review_key": f"word:{question_id.split(':')[1]}",
+                "typing_hint": self._word_hint(question_id) if question_format == "definition"
+                else None,
+            }
         topic = self.topic_of.get(question_id)
-        
+        if topic is None and lesson["topics"] and lesson["kind"] != "review":
+            topic = lesson["topics"][0]
+        key = None
+        if question_id in self.phrase_of and topic in LEXICAL_TOPICS:
+            key = f"phrase:{self.phrase_of[question_id]}"
+        elif topic is not None and topic not in LEXICAL_TOPICS:
+            key = f"grammar:{topic}"
+        return {
+            "tags": [question_format, *([topic] if topic else [])], "review_key": key,
+            "typing_hint": self._choice_hint(question_id, key, topic)
+            if question_format == "multiple_choice" else None,
+        }
 
     def _word_hint(self, question_id: str) -> Row:
         return {
@@ -180,13 +262,32 @@ class ContentSource:
             "pattern": letters(self.words[question_id]["word"], first=True),
         }
 
+    def _choice_hint(self, question_id: str, key: str | None, topic: str | None) -> Row | None:
+        if key is None or topic is None:
+            return None
+        row = self.multiple_choice[question_id]
+        return typing_hint(
+            row["question"], row["answer"], [o for o in row["options"] if o != row["answer"]],
+            point=topic if key.startswith("grammar:") else None,
+            title=self.topic_titles[topic],
+        )
+
+    def _multiple_choice(self, question_id: str) -> Row:
+        row = self.multiple_choice[question_id]
+        options = [_option(text, text == row["answer"]) for text in row["options"]]
+        return _question(
+            ChallengeType.SELECT, TOPIC_OF_KIND[KIND_OF_PREFIX[question_id.split(":", 1)[0]]],
+            row["question"], row["explanation"] or None, options,
+        )
+
     def _true_false(self, question_id: str) -> Row:
         """A sentence to judge. `tf:123:dung` shows the corrected version of a wrong one."""
         row = self.true_false[question_id.removesuffix(CORRECT_VERSION_SUFFIX)]
         shows_correct = question_id.endswith(CORRECT_VERSION_SUFFIX)
         right = shows_correct or row["error_type"] == "No_Error"
         reason = row["explanation_vi"]
-        
+        if not right:
+            reason = f"Câu đúng: {row['corrected']} {reason}"
         return _question(
             ChallengeType.SELECT, TOPIC_OF_KIND["true_false"],
             row["corrected"] if right else row["sentence"], reason,
@@ -196,10 +297,26 @@ class ContentSource:
             ],
         )
 
+    def _vocabulary(self, question_id: str, kind: str, group: Sequence[Word]) -> Row:
+        built = build_question(self.words[question_id], kind, group, self.rng)
+        meaning = self.vietnamese[question_id]
+        return _question(
+            ChallengeType.SELECT, VOCAB_TOPIC, built.question,
+            f"{built.explanation} — Nghĩa: {meaning['meaning_vi']}. {meaning['example_vi']}",
+            [_option(o.text, o.correct, o.image_src, o.audio_src) for o in built.options],
+        )
+
+
 def _check(where: str, question: Row) -> None:
     options = question["options"]
     correct = sum(option["correct"] for option in options)
     texts = {option["text"] for option in options}
+    if not question["question"].strip():
+        raise ValueError(f"{where}: empty question")
+    if question["type"] is ChallengeType.ORDER:
+        if len(options) < 2:
+            raise ValueError(f"{where}: a sentence needs two words or more")
+    elif correct != 1 or len(options) < 2 or len(texts) != len(options):
         raise ValueError(f"{where}: needs distinct options with exactly one correct")
 
 
@@ -211,6 +328,29 @@ def _unit_description(source: ContentSource, lessons: Sequence[Row]) -> str:
         for topic in lesson["topics"]
     )
     return ", ".join(list(titles)[:3]) or "Từ vựng, cụm từ và đọc hiểu"
+
+
+def _source_ref(item: Row) -> str:
+    is_vocabulary = item["format"] in VOCAB_FORMATS
+    return f"{item['id']}:{item['format']}" if is_vocabulary else item["id"]
+
+
+def _grammar_points(content: Path, tips: dict[str, GrammarTip]) -> list[Row]:
+    return [
+        {
+            "review_key": f"grammar:{row['topic']}", "title": row["title"],
+            "cefr_level": row["level"], "order_index": index,
+            "tip": tips[row["topic"]].model_dump() if row["topic"] in tips else None,
+        }
+        for index, row in enumerate(_load(content / "E_cap_do" / "diem_ngu_phap.json"))
+        if row["topic"] not in LEXICAL_TOPICS
+    ]
+
+
+def _guide_rows(source: ContentSource, lesson: Row, lesson_id: str) -> list[Row]:
+    guide = source.guides.build(lesson)
+    return [] if guide is None else [{"lesson_id": lesson_id, "content": guide.model_dump()}]
+
 
 class Rows:
     """The rows to insert, parents first."""
@@ -254,6 +394,26 @@ class Rows:
             [source.words[item["id"]] for item in lesson["questions"]]
             if lesson["kind"] == "words" else []
         )
+        for question_order, item in enumerate(lesson["questions"], start=1):
+            question = source.resolve(item, group)
+            _check(f"lesson {lesson['order']} / {item['id']}", question)
+            self.formats[item["format"]] += 1
+            challenge_id = str(uuid4())
+            self.challenges.append({
+                "id": challenge_id, "lesson_id": lesson_id, "type": question["type"],
+                "question": question["question"], "explanation": question["explanation"],
+                "difficulty": DIFFICULTY_OF_LEVEL[lesson["level"]], "order_index": question_order,
+                "topic_id": topics[question["topic"]],
+                "passage_id": self._passage_id(question["passage"]),
+                "source_ref": _source_ref(item),
+                "correct_text": correct_text_of(question["options"]),
+                **source.subject(lesson, item),
+                "cefr_level": lesson["level"], "toeic_band": None, "toeic_min_score": None,
+            })
+            self.options += [
+                {"id": str(uuid4()), "challenge_id": challenge_id, "order_index": index, **option}
+                for index, option in enumerate(question["options"], start=1)
+            ]
 
     def _passage_id(self, passage: Row | None) -> str | None:
         if passage is None:
@@ -279,6 +439,16 @@ async def _topic_ids(session: AsyncSession) -> dict[str, str]:
 async def _insert(session: AsyncSession, model: type[Any], rows: list[Row]) -> None:
     for start in range(0, len(rows), BATCH_SIZE):
         await session.execute(insert(model), rows[start : start + BATCH_SIZE])
+
+
+async def _count(session: AsyncSession, model: type[Any]) -> int:
+    return (await session.execute(select(func.count()).select_from(model))).scalar_one()
+
+
+async def _write_grammar_points(session: AsyncSession, source: ContentSource) -> None:
+    await session.execute(delete(GrammarPoint))
+    await _insert(session, GrammarPoint, source.grammar_points)
+
 
 async def _refresh(session: AsyncSession, source: ContentSource) -> None:
     """Match the authored path to the stored one by position, checking every
@@ -307,6 +477,17 @@ async def _refresh(session: AsyncSession, source: ContentSource) -> None:
         )
     }
     subjects: list[Row] = []
+    for lesson, target in zip(source.lessons, stored, strict=True):
+        for order, item in enumerate(lesson["questions"], start=1):
+            challenge = challenges[target.id, order]
+            if challenge.source_ref != _source_ref(item):
+                raise SystemExit(f"{target.title}, question {order} is not the authored one.")
+            subjects.append({"id": challenge.id, **source.subject(lesson, item)})
+    await session.execute(delete(LessonGuide))
+    await _insert(session, LessonGuide, guides)
+    await _write_grammar_points(session, source)
+    for start in range(0, len(subjects), BATCH_SIZE):
+        await session.execute(update(Challenge), subjects[start : start + BATCH_SIZE])
     await session.commit()
     keyed = sum(row["review_key"] is not None for row in subjects)
     print(
@@ -339,9 +520,19 @@ async def main(content: Path, replace: bool, refresh: bool) -> None:
                 print("Dry run, nothing written. Pass --replace to do it.")
                 return
 
+            await session.execute(delete(Course))
+            await session.execute(delete(Passage))
+            await session.execute(
+                insert(Course),
+                [{"id": rows.course_id, "title": COURSE_TITLE, "image_src": COURSE_IMAGE}],
+            )
             await _insert(session, Unit, rows.units)
             await _insert(session, Lesson, rows.lessons)
-           
+            await _insert(session, LessonGuide, rows.guides)
+            await _write_grammar_points(session, source)
+            await _insert(session, Passage, rows.passages)
+            await _insert(session, Challenge, rows.challenges)
+            await _insert(session, ChallengeOption, rows.options)
             # The ultimates unlock on the first units, which have just been replaced.
             for ultimate, unit in zip(ULTIMATES, rows.units, strict=False):
                 await session.execute(
@@ -359,7 +550,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    
+    parser.add_argument("--content", type=Path, default=CONTENT_DIR)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--refresh", action="store_true",
+        help="Update guides and question subjects only; progress is kept.",
+    )
     mode.add_argument(
         "--replace", action="store_true", help="Delete the old content and import the path."
     )

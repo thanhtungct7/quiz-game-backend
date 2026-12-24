@@ -6,6 +6,24 @@ from scripts.typing_hints import typing_hint
 
 TITLE = "Điểm ngữ pháp"
 
+
+def _hint(point: str | None, question: str, right: str, *wrong: str) -> dict[str, str] | None:
+    return typing_hint(question, right, wrong, point=point, title=TITLE)
+
+
+def test_a_form_is_typed_from_a_wrong_form_of_the_same_word() -> None:
+    assert _hint(
+        "past_continuous", "I ___ home at 7 yesterday.", "was driving", "drove", "driven", "drive"
+    ) == {"topic": TITLE, "pattern": "___ _______", "fix": "drive"}
+
+
+def test_be_do_and_have_are_told_apart_by_length() -> None:
+    assert _hint("be_present", "We ... late.", "aren't", "isn't", "am not") == {
+        "topic": TITLE,
+        "pattern": "____'_",
+    }
+
+
 def test_a_phrase_gives_its_first_letter() -> None:
     assert _hint(None, "She burst ___ tears.", "into", "out") == {"pattern": "i___"}
 
@@ -26,3 +44,7 @@ def test_a_phrase_gives_its_first_letter() -> None:
         (None, "It is ...", "a piece of old cake", "cake"),
     ],
 )
+def test_nothing_ambiguous_is_typed(
+    point: str | None, question: str, right: str, wrong: str
+) -> None:
+    assert _hint(point, question, right, wrong) is None
