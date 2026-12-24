@@ -71,6 +71,15 @@ class CompletedQuest:
     activity_points: int
 
 
+def _completed(row: QuestRow) -> CompletedQuest:
+    quest, template = row
+    return CompletedQuest(
+        id=quest.id,
+        title=quest_title(template.title, quest.target),
+        activity_points=quest.activity_points,
+    )
+
+
 class DailyQuestTracker:
     def __init__(self, quests: DailyQuestRepository) -> None:
         self.quests = quests
@@ -120,10 +129,20 @@ class DailyQuestTracker:
         the day counts even if the quest screen has not been opened.
         """
         touched = event.touched()
+        if not touched:
+            return []
         rows = await self.today(user_id, now)
         drawn_types = {quest.quest_type for quest, _ in rows}
         day = quest_day(now)
         finished: set[str] = set()
+        for quest_type, amount in touched.items():
+            if quest_type not in drawn_types:
+                continue
+            finished.update(
+                await self.quests.advance(
+                    user_id, day, quest_type, amount, now, peak=quest_type in PEAK_TYPES
+                )
+            )
         if not finished:
             return []
         return [
@@ -149,6 +168,10 @@ class DailyQuestTracker:
             await self.quests.rollback()
             return []
 
+    async def completed_since(self, user_id: str, since: datetime) -> list[CompletedQuest]:
+        """Every quest finished from `since` on -- "during this battle"."""
+        return [_completed(row) for row in await self.quests.completed_since(user_id, since)]
+
 
 class DailyQuestService:
     def __init__(
@@ -166,6 +189,59 @@ class DailyQuestService:
         self.ledger = ledger
         self.items = items
         self.rng = rng or random.Random()  # noqa: S311 -- loot rolls, not security
+
+    async def get_today(self, user_id: str, now: datetime) -> DailyQuestsRead:
+        rows = await self.tracker.today(user_id, now)
+        opened = await self.quests.claimed_chests(user_id, quest_day(now))
+        return build_view(rows, opened, now)
+
+    async def claim_quest(self, user_id: str, quest_id: str, now: datetime) -> QuestClaimRead:
+        day = quest_day(now)
+        quest = await self.quests.get_quest(user_id, quest_id)
+        if quest is None:
+            raise DailyQuestNotFoundError("Daily quest not found")
+        if quest.quest_date != day:
+            raise DailyQuestExpiredError("That quest belonged to an earlier day")
+        if quest.claimed_at is not None:
+            raise DailyQuestAlreadyClaimedError("That quest's reward was already claimed")
+        if quest.completed_at is None:
+            raise DailyQuestNotCompletedError("Finish the quest before claiming its reward")
+        # The checks above give the right error; this is what stops a second
+        # request that passed them at the same moment.
+        if not await self.quests.mark_claimed(user_id, quest_id, day, now):
+            raise DailyQuestAlreadyClaimedError("That quest's reward was already claimed")
+        reward = await self._pay(
+            user_id,
+            now,
+            gold=quest.reward_gold,
+            exp=quest.reward_exp,
+            reason=GoldReason.DAILY_QUEST,
+            ref_id=quest.id,
+        )
+        return QuestClaimRead(reward=reward, quests=await self.get_today(user_id, now))
+
+    async def claim_chest(self, user_id: str, milestone: int, now: datetime) -> QuestClaimRead:
+        chest = chest_for_milestone(milestone)
+        if chest is None:
+            raise ActivityChestNotFoundError(f"No chest sits at {milestone} activity points")
+        rows = await self.tracker.today(user_id, now)
+        if _points(rows) < chest.milestone:
+            raise ActivityChestLockedError(
+                f"{chest.name} opens at {chest.milestone} activity points"
+            )
+        chest_id = await self.quests.open_chest(user_id, quest_day(now), chest.milestone, now)
+        if chest_id is None:
+            raise ActivityChestAlreadyClaimedError(f"{chest.name} was already opened today")
+        reward = await self._pay(
+            user_id,
+            now,
+            gold=chest.reward_gold,
+            exp=chest.reward_exp,
+            reason=GoldReason.ACTIVITY_CHEST,
+            ref_id=chest_id,
+            roll_item=chest.rolls_item,
+        )
+        return QuestClaimRead(reward=reward, quests=await self.get_today(user_id, now))
 
     async def _pay(
         self,
@@ -225,6 +301,26 @@ class DailyQuestService:
             gold=QuestGoldChange(before=gold_before, after=gold_after, delta=gold),
             loot=loot,
         )
+
+    async def _roll_item(self, user_id: str, ref_id: str) -> QuestLootRead | None:
+        """The gold chest's item: the same roll a won boss fight makes."""
+        pool = [
+            ItemDrop(item_id=item.id, code=item.code, name=item.name, rarity=item.rarity)
+            for item in await self.items.drop_pool()
+        ]
+        drop = roll_item(self.rng, pool, won=True)
+        claimed = await self.items.claim_loot(
+            user_id, ref_id, drop.item_id if drop is not None else None
+        )
+        if not claimed or drop is None:
+            return None
+        await self.items.add_to_inventory(user_id, drop.item_id)
+        return QuestLootRead(code=drop.code, name=drop.name, rarity=drop.rarity)
+
+
+def _points(rows: list[QuestRow]) -> int:
+    return activity_points([quest.activity_points for quest, _ in rows if quest.completed_at])
+
 
 def build_view(rows: list[QuestRow], opened: set[int], now: datetime) -> DailyQuestsRead:
     quests = [
