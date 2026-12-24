@@ -52,13 +52,6 @@ def typing_hint(
 
     `point` is the grammar point, or None for a set phrase.
     """
-    if len(_GAP.findall(question)) != 1:
-        return None
-    answer = right.replace("’", "'").strip()
-    if not _ANSWER.fullmatch(answer) or len(answer.split()) > MAX_WORDS:
-        return None
-    if point is None:
-        return {"pattern": letters(answer, first=True)}
 
     hint = {"topic": title, "pattern": letters(answer)}
     words = answer.lower().split()
@@ -68,29 +61,13 @@ def typing_hint(
         if point == "sva_basic" and words[0] in {"has", "hasn't"}:
             clear = False
         return hint if clear else None
-    if point not in _FORM_POINTS:
-        return None
     given = _same_word(words, wrong)
     return None if given is None else {**hint, "fix": given}
-
-
-def letters(text: str, *, first: bool = False) -> str:
-    """One underscore per letter, keeping the first letter if asked to."""
-    blank = "".join("_" if char.isalpha() else char for char in text)
-    return text[:1] + blank[1:] if first else blank
-
 
 def _same_word(answer: Sequence[str], wrong: Sequence[str]) -> str | None:
     """The shortest wrong option made of the same words in other forms."""
     tested = [word for word in answer if word not in _HELPERS]
-    if not tested:
-        return None
-    fits = [
-        option.strip()
-        for option in wrong
-        if _ANSWER.fullmatch(option.replace("’", "'").strip())
-        and all(any(_related(word, other) for other in option.lower().split()) for word in tested)
-    ]
+    
     return min(fits, key=lambda option: (len(option.split()), len(option)), default=None)
 
 
