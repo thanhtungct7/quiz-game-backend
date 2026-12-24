@@ -126,11 +126,6 @@ class QuestTemplateView(Protocol):
     @property
     def difficulty(self) -> str: ...
 
-
-def draw_seed(user_id: str, day: date) -> str:
-    return f"{user_id}:{day.isoformat()}"
-
-
 def pick_daily_quests[T: QuestTemplateView](
     templates: Sequence[T], rng: Random, *, reviews_due: int = 0
 ) -> list[T]:
@@ -149,36 +144,6 @@ def pick_daily_quests[T: QuestTemplateView](
     if review is None or reviews_due < MIN_REVIEWS_FOR_QUEST:
         return drawn
     return [t for t in drawn if t.difficulty != review.difficulty] + [review]
-
-
-def _draw[T: QuestTemplateView](templates: Sequence[T], rng: Random) -> list[T]:
-    by_difficulty: dict[str, list[T]] = {}
-    for template in sorted(templates, key=lambda t: t.id):
-        by_difficulty.setdefault(template.difficulty, []).append(template)
-
-    best: list[T] = []
-    for _ in range(_DRAW_ATTEMPTS):
-        chosen: list[T] = []
-        for slot in DAILY_SLOTS:
-            candidates = [
-                template for template in by_difficulty.get(slot, []) if _fits(template, chosen)
-            ]
-            if candidates:
-                chosen.append(rng.choice(candidates))
-        if len(chosen) == len(DAILY_SLOTS):
-            return chosen
-        if len(chosen) > len(best):
-            best = chosen
-    return best
-
-
-def _fits(template: QuestTemplateView, chosen: Sequence[QuestTemplateView]) -> bool:
-    if any(other.quest_type == template.quest_type for other in chosen):
-        return False
-    if template.quest_type in PVP_TYPES:
-        return sum(1 for other in chosen if other.quest_type in PVP_TYPES) < MAX_PVP_QUESTS_PER_DAY
-    return True
-
 
 @dataclass(frozen=True)
 class QuestEvent:
@@ -210,34 +175,6 @@ class QuestEvent:
             QuestType.AI_CONVERSATION: self.ai_conversations,
             QuestType.REVIEW: self.reviews,
         }[quest_type]
-
-    def touched(self) -> dict[QuestType, int]:
-        """Every quest type this event moves, and by how much."""
-        amounts = {quest_type: self.amount_for(quest_type) for quest_type in QuestType}
-        return {quest_type: amount for quest_type, amount in amounts.items() if amount > 0}
-
-
-def progress_after(quest_type: str, current: int, target: int, amount: int) -> int:
-    """Where a quest stands after an event, never past its target.
-
-    A combo quest asks for one run of N, so it keeps the best run rather than
-    adding runs together; everything else accumulates.
-    """
-    if amount <= 0:
-        return current
-    if quest_type in PEAK_TYPES:
-        return min(target, max(current, amount))
-    return min(target, current + amount)
-
-
-def activity_points(completed_points: Sequence[int]) -> int:
-    """Today's activity: the points of every quest finished, capped at the max."""
-    return min(MAX_ACTIVITY_POINTS, sum(completed_points))
-
-
-def chests_reached(points: int) -> list[ChestSpec]:
-    return [chest for chest in CHESTS if points >= chest.milestone]
-
 
 def quest_day(now: datetime) -> date:
     """The day a quest set belongs to. Same clock as the study streak."""

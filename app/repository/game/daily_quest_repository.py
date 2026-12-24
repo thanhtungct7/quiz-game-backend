@@ -27,21 +27,6 @@ class DailyQuestRepository:
         await self.db.rollback()
 
     # --- catalog ------------------------------------------------------------------
-
-    async def upsert_template(self, code: str, data: dict[str, object]) -> DailyQuestTemplate:
-        """Upsert on code, like the other catalogs. Never deletes: a retired
-        template keeps its row so yesterday's quests still have a title."""
-        statement = select(DailyQuestTemplate).where(DailyQuestTemplate.code == code)
-        existing = (await self.db.execute(statement)).scalar_one_or_none()
-        if existing is None:
-            existing = DailyQuestTemplate(code=code)
-            self.db.add(existing)
-        for field, value in data.items():
-            setattr(existing, field, value)
-        await self.db.commit()
-        await self.db.refresh(existing)
-        return existing
-
     async def active_templates(self) -> list[DailyQuestTemplate]:
         statement = (
             select(DailyQuestTemplate)
@@ -50,12 +35,6 @@ class DailyQuestRepository:
         )
         result = await self.db.execute(statement)
         return list(result.scalars().all())
-
-    async def reviews_due(self, user_id: str, now: datetime) -> int:
-        """How much the learner has to review, as the review card counts it."""
-        review = ReviewRepository(self.db)
-        mistakes, _, _ = await review.counts(user_id, now)
-        return mistakes + await review.count_due_items(user_id, now)
 
     # --- a player's day -------------------------------------------------------------
 
@@ -69,21 +48,6 @@ class DailyQuestRepository:
         )
         result = await self.db.execute(statement)
         return [(quest, template) for quest, template in result.all()]
-
-    async def insert_quests(self, rows: list[dict[str, object]]) -> None:
-        """Insert a drawn set, letting the unique constraint drop whatever a
-        concurrent request already inserted for the same day."""
-        if not rows:
-            return
-        statement = (
-            pg_insert(UserDailyQuest)
-            .values(rows)
-            .on_conflict_do_nothing(
-                constraint="uq_user_daily_quests_user_id_template_id_quest_date"
-            )
-        )
-        await self.db.execute(statement)
-        await self.db.commit()
 
     async def advance(
         self,
@@ -130,21 +94,6 @@ class DailyQuestRepository:
         await self.db.commit()
         return finished
 
-    async def completed_since(self, user_id: str, since: datetime) -> list[QuestRow]:
-        statement = (
-            select(UserDailyQuest, DailyQuestTemplate)
-            .join(DailyQuestTemplate, DailyQuestTemplate.id == UserDailyQuest.template_id)
-            .where(
-                UserDailyQuest.user_id == user_id,
-                UserDailyQuest.completed_at.is_not(None),
-                UserDailyQuest.completed_at >= since,
-            )
-            .order_by(UserDailyQuest.completed_at, UserDailyQuest.slot)
-            .execution_options(**_FRESH)
-        )
-        result = await self.db.execute(statement)
-        return [(quest, template) for quest, template in result.all()]
-
     async def get_quest(self, user_id: str, quest_id: str) -> UserDailyQuest | None:
         statement = (
             select(UserDailyQuest)
@@ -175,15 +124,6 @@ class DailyQuestRepository:
             .execution_options(synchronize_session=False)
         )
         return (await self.db.execute(statement)).scalar_one_or_none() is not None
-
-    # --- chests ------------------------------------------------------------------------
-
-    async def claimed_chests(self, user_id: str, day: date) -> set[int]:
-        statement = select(UserDailyActivityChest.milestone).where(
-            UserDailyActivityChest.user_id == user_id,
-            UserDailyActivityChest.quest_date == day,
-        )
-        return set((await self.db.execute(statement)).scalars().all())
 
     async def open_chest(
         self, user_id: str, day: date, milestone: int, now: datetime
