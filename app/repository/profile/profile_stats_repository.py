@@ -31,26 +31,7 @@ class ProfileStatsRepository:
     async def identity_with_standing(
         self, user_id: str
     ) -> tuple[User, UserGameProfile | None, DuoRating | None] | None:
-        """The user together with their game profile and ladder rating.
-
-        Both joins are outer, and that is not defensive coding: the two rows
-        are created lazily, so an account older than the game layer -- or one
-        that has never finished a match -- genuinely has neither. `None` here
-        means "has not started yet", which the service turns into the same
-        defaults `standing_of` already uses. Only a missing *user* is an error.
-        """
-        statement = (
-            select(User, UserGameProfile, DuoRating)
-            .outerjoin(UserGameProfile, UserGameProfile.user_id == User.id)
-            .outerjoin(DuoRating, DuoRating.user_id == User.id)
-            .where(User.id == user_id)
-        )
-        row = (await self.db.execute(statement)).first()
-        if row is None:
-            return None
-        user: User = row[0]
-        profile: UserGameProfile | None = row[1]
-        rating: DuoRating | None = row[2]
+        
         return user, profile, rating
 
     async def learning_totals(self, user_id: str) -> LearningTotals:
