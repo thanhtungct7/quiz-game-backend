@@ -34,12 +34,3 @@ class ActivityRepository:
         await self.db.execute(statement)
         await self.db.commit()
 
-    async def recent(self, user_id: str, limit: int = 30) -> list[UserDailyActivity]:
-        statement = (
-            select(UserDailyActivity)
-            .where(UserDailyActivity.user_id == user_id)
-            .order_by(UserDailyActivity.activity_date.desc())
-            .limit(limit)
-        )
-        result = await self.db.execute(statement)
-        return list(result.scalars().all())
