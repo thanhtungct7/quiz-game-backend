@@ -32,8 +32,31 @@ class GoldTransactionRepository:
         Deliberately does not commit: the caller pairs this with the balance
         write so the two land together.
         """
-        
+        statement = (
+            pg_insert(GoldTransaction)
+            .values(
+                id=str(uuid4()),
+                user_id=user_id,
+                amount=amount,
+                reason=reason,
+                ref_id=ref_id,
+                balance_after=balance_after,
+            )
+            .on_conflict_do_nothing(constraint=UNIQUE_GRANT_CONSTRAINT)
+            .returning(GoldTransaction.id)
+        )
+        result = await self.db.execute(statement)
         return result.scalar_one_or_none() is not None
+
+    async def list_for_user(self, user_id: str, limit: int = 50) -> list[GoldTransaction]:
+        statement = (
+            select(GoldTransaction)
+            .where(GoldTransaction.user_id == user_id)
+            .order_by(GoldTransaction.created_at.desc())
+            .limit(limit)
+        )
+        result = await self.db.execute(statement)
+        return list(result.scalars().all())
 
     async def find(
         self, *, user_id: str, reason: GoldReason, ref_id: str
