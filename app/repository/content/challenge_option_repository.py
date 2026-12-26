@@ -14,6 +14,18 @@ class ChallengeOptionRepository:
         await self.db.refresh(option)
         return option
 
+    async def list_by_challenge(self, challenge_id: str) -> list[ChallengeOption]:
+        statement = (
+            select(ChallengeOption)
+            .where(ChallengeOption.challenge_id == challenge_id)
+            .order_by(ChallengeOption.order_index)
+        )
+        result = await self.db.execute(statement)
+        return list(result.scalars().all())
+
+    async def get_by_id(self, option_id: str) -> ChallengeOption | None:
+        return await self.db.get(ChallengeOption, option_id)
+
     async def update(
         self, option: ChallengeOption, data: dict[str, object]
     ) -> ChallengeOption:
@@ -22,3 +34,7 @@ class ChallengeOptionRepository:
         await self.db.commit()
         await self.db.refresh(option)
         return option
+
+    async def delete(self, option: ChallengeOption) -> None:
+        await self.db.delete(option)
+        await self.db.commit()
