@@ -44,6 +44,36 @@ class AchievementRepository:
         await self.db.refresh(existing)
         return existing
 
+    async def get_by_code(self, code: str) -> Achievement | None:
+        statement = select(Achievement).where(Achievement.code == code)
+        result = await self.db.execute(statement)
+        return result.scalar_one_or_none()
+
+    async def list_active(self) -> list[Achievement]:
+        statement = (
+            select(Achievement)
+            .where(Achievement.is_active.is_(True))
+            .order_by(Achievement.sort_order, Achievement.code)
+        )
+        result = await self.db.execute(statement)
+        return list(result.scalars().all())
+
+    async def unlocked(self, user_id: str) -> list[tuple[UserAchievement, Achievement]]:
+        """What this player holds, newest first.
+
+        Ordered here rather than by the caller because "the three most recent"
+        is what a profile card shows, and the order it wants is a property of
+        the query rather than a decision the card gets to make differently.
+        """
+        statement = (
+            select(UserAchievement, Achievement)
+            .join(Achievement, Achievement.id == UserAchievement.achievement_id)
+            .where(UserAchievement.user_id == user_id)
+            .order_by(UserAchievement.unlocked_at.desc(), Achievement.sort_order)
+        )
+        result = await self.db.execute(statement)
+        return [(held, achievement) for held, achievement in result.all()]
+
     async def grant(self, user_id: str, achievement_ids: list[str]) -> list[str]:
         """Record everything earned, and say which of it was new.
 
@@ -95,6 +125,20 @@ class AchievementRepository:
         profile: UserGameProfile | None = row[0] if row is not None else None
         rating: DuoRating | None = row[1] if row is not None else None
 
+        mastered = (
+            select(func.count())
+            .select_from(UserChallengeProgress)
+            .where(
+                UserChallengeProgress.user_id == user_id,
+                UserChallengeProgress.mastered,
+            )
+            .scalar_subquery()
+        )
+        attempts = (
+            select(func.coalesce(func.sum(UserChallengeProgress.attempts_count), 0))
+            .where(UserChallengeProgress.user_id == user_id)
+            .scalar_subquery()
+        )
         lessons = (
             select(func.count())
             .select_from(UserLessonProgress)
@@ -102,6 +146,12 @@ class AchievementRepository:
                 UserLessonProgress.user_id == user_id,
                 UserLessonProgress.status == LessonProgressStatus.COMPLETED,
             )
+            .scalar_subquery()
+        )
+        battles = (
+            select(func.count())
+            .select_from(LessonBattle)
+            .where(LessonBattle.user_id == user_id, LessonBattle.status == BattleStatus.WON)
             .scalar_subquery()
         )
         counts = (await self.db.execute(select(mastered, attempts, lessons, battles))).one()
